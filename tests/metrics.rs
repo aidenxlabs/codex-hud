@@ -623,7 +623,7 @@ fn activity_only_exports_selected_metadata_for_this_thread() {
            ('A','commandExecution','{"status":"error"}'),
            ('A','fileChange','{"status":"inProgress"}'),
            ('A','skillInvocation','{"name":"review"}'),
-           ('A','mcpToolCall','{"server":"codegraph","arguments":"SECRET_CANARY"}'),
+           ('A','mcpToolCall','{"server":"codegraph","tool":"explore","status":"completed","arguments":"SECRET_CANARY"}'),
            ('A','mcpToolCall','{"server":"codegraph","result":"SECRET_CANARY"}'),
            ('B','skillInvocation','{"name":"SECRET_CANARY"}'),
            ('A','userMessage','not a tool');"#,
@@ -647,7 +647,12 @@ fn activity_only_exports_selected_metadata_for_this_thread() {
         assert_eq!(h.skill_names, ["review"]);
         if enabled {
             assert_eq!(h.mcp_names, ["codegraph"]);
-            assert_eq!(h.tool_results.len(), 3);
+            assert_eq!(h.tool_results.len(), 4);
+            assert!(
+                h.tool_results
+                    .iter()
+                    .any(|r| r.tool == "codegraph.explore" && r.count == 1)
+            );
             assert_eq!(h.tool_results[0].count, 2);
             assert_eq!(h.tool_results[0].status, "completed");
             assert!(h.tool_results.iter().any(|r| r.status == "failed"));

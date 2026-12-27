@@ -137,10 +137,16 @@ Save this example to `$CODEX_HUD_CONFIG` or merge the fields you want into your 
 | `display.usageValue` | `remaining` shows quota left, `percent` shows quota used |
 | `display.usageCautionThreshold` | Optional percentage used (0–100) for the caution color. Warning at 75% and critical at 90% take precedence |
 | `display.showAgents`, `display.showAgentCount` | Both default to on. Turn either off to hide the subagent count |
-| `display.showCost` | Show the current session cost reported by Codex. Daily and weekly totals are unavailable |
+| `display.showCost` | Show the current session cost reported by Codex |
 | `display.contextValue` | Choose `both` (default), `percent`, `tokens` or `remaining` |
 | `display.timeFormat` | `relative` (default) shows a countdown, `absolute` shows the reset time and `both` shows both |
 | `gitStatus.enabled`, `gitStatus.showFileStats` | Control Git queries and the line counts and filenames respectively. Both default to on |
+| `display.trackCost` | Off by default. Saves thread IDs, cumulative USD charges and daily increments in `hud-cost.sqlite` under Codex home to display Today and Week |
+| `display.showConfig` | On by default. Counts AGENTS.md files along the project path and in Codex home (overrides take precedence), user hooks.json entries and enabled user config.toml MCPs. Also shows configured personality. Effective runtime settings may differ |
+
+Cost tracking requires the full panel, showCost and USD data. Weeks start on Monday in local time (UTC fallback). Threads created today contribute their initial total. Older threads start at the first observed baseline. Increases count on the day observed. Unobserved sessions are excluded.
+
+Last turn reads up to 256 KiB from each end of the last completed turn in local JSONL and sends only the token count. Missing counters hide the field. Up to eight recently updated direct agents show name, model, effort, edge status, time from creation to last update and tokens. Up to eight MCP tool groups appear when showMcp and showTools are enabled.
 
 With `display.nativeStatusline` set to `off`, a helper process relays Codex stdout through a private pseudo-terminal for the session. For the first 15 seconds it hides the `Initializing status line…` footer drawn by Codex CLI 0.179.0. Keyboard input still goes directly to Codex. If the extra terminal cannot be allocated or Codex changes its drawing format, the startup message may appear.
 

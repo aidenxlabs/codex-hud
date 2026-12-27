@@ -24,6 +24,8 @@
     "showTodos": true,
     "showCompactions": true,
     "showCost": true,
+    "trackCost": false,
+    "showConfig": true,
     "showSessionStartDate": true,
     "showLastResponseAt": true,
     "showAuth": true,

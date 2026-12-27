@@ -56,6 +56,10 @@ pub struct Display {
     pub show_effort_level: bool,
     pub show_session_name: bool,
     pub show_cost: bool,
+    #[serde(default)]
+    pub track_cost: bool,
+    #[serde(default = "enabled")]
+    pub show_config: bool,
     pub show_context_bar: bool,
     pub show_session_tokens: bool,
     pub show_usage: bool,
@@ -260,6 +264,8 @@ impl Settings {
                 show_project: d["showProject"].as_bool().unwrap_or(true),
                 show_effort_level: d["showEffortLevel"].as_bool().unwrap_or(true),
                 show_session_name: d["showSessionName"].as_bool().unwrap_or(true),
+                track_cost: d["trackCost"].as_bool().unwrap_or(false),
+                show_config: d["showConfig"].as_bool().unwrap_or(true),
                 show_cost: d["showCost"].as_bool().unwrap_or(true),
                 show_context_bar: d["showContextBar"].as_bool().unwrap_or(true),
                 show_session_tokens: d["showSessionTokens"].as_bool().unwrap_or(true),
@@ -782,6 +788,17 @@ impl Collector {
                 task: Task::History {
                     home: self.home.clone(),
                     activity: ActivitySettings {
+                        agents: self.settings.display.show_agents,
+                        tokens: self.settings.display.show_session_tokens,
+                        config: self.settings.display.show_config,
+                        cost: self
+                            .metrics
+                            .session
+                            .as_ref()
+                            .filter(|_| {
+                                self.settings.display.track_cost && self.settings.display.show_cost
+                            })
+                            .and_then(|s| s.cost_usd.as_ref()?.as_f64()),
                         tools: self.settings.display.show_tools,
                         skills: self.settings.display.show_skills,
                         mcp: self.settings.display.show_mcp,
@@ -821,7 +838,12 @@ impl Drop for Collector {
 
 const GIT_TTL_MS: u64 = 3000;
 
+#[derive(Clone, Copy)]
 struct ActivitySettings {
+    agents: bool,
+    tokens: bool,
+    config: bool,
+    cost: Option<f64>,
     tools: bool,
     skills: bool,
     mcp: bool,
@@ -874,6 +896,7 @@ impl Job {
             Task::History { home, activity } => Data::History(Box::new(history(
                 &home,
                 &self.scope.thread,
+                &self.scope.cwd,
                 &budget,
                 activity,
             ))),
@@ -1068,8 +1091,15 @@ fn database(path: &Path, budget: &Budget) -> Option<Connection> {
     Some(db)
 }
 
-fn history(home: &Path, id: &str, budget: &Budget, settings: ActivitySettings) -> History {
+fn history(
+    home: &Path,
+    id: &str,
+    cwd: &Path,
+    budget: &Budget,
+    settings: ActivitySettings,
+) -> History {
     let mut h = History::default();
+    let mut rollout = None;
     if let Some(db) = database(&home.join("state_5.sqlite"), budget) {
         h.started_at = db
             .query_row("SELECT created_at FROM threads WHERE id=?", [id], |r| {
@@ -1082,6 +1112,16 @@ fn history(home: &Path, id: &str, budget: &Budget, settings: ActivitySettings) -
                 .as_deref()
                 .and_then(label)
         };
+        if settings.tokens {
+            rollout = db
+                .query_row("SELECT rollout_path FROM threads WHERE id=?", [id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok();
+        }
+        if settings.agents {
+            h.agent_details = agent_details(&db, id).unwrap_or_default();
+        }
         h.cli_version = field("SELECT cli_version FROM threads WHERE id=?");
         h.approval = field("SELECT approval_mode FROM threads WHERE id=?");
         h.sandbox = field("SELECT json_extract(sandbox_policy,'$.type') FROM threads WHERE id=?");
@@ -1095,6 +1135,11 @@ fn history(home: &Path, id: &str, budget: &Budget, settings: ActivitySettings) -
             .ok();
     }
     if let Some(db) = database(&home.join("thread_history_1.sqlite"), budget) {
+        if let Some(path) = rollout
+            && !budget.expired()
+        {
+            h.last_turn_tokens = last_turn(&db, home, id, Path::new(&path));
+        }
         // Older schemas may lack individual timing columns.
         let number = |sql: &str| db.query_row(sql, [id], |r| r.get(0)).ok();
         h.turns = number("SELECT count(*) FROM thread_turns WHERE thread_id=? GROUP BY thread_id");
@@ -1162,6 +1207,14 @@ fn history(home: &Path, id: &str, budget: &Budget, settings: ActivitySettings) -
             )
             .ok();
     }
+    if settings.config && !budget.expired() {
+        config_counts(home, cwd, settings.mcp, &mut h);
+    }
+    if let Some(cost) = settings.cost
+        && !budget.expired()
+    {
+        h.cost_cents = record_cost(home, id, cost, h.started_at).ok();
+    }
     h
 }
 
@@ -1210,10 +1263,16 @@ fn activity(
                 } else {
                     &mut mcps
                 };
-                if names.len() < 8
-                    && let Some(name) = detail
-                {
-                    names.push(name);
+                if let Some(name) = detail {
+                    let total = if kind == "skillInvocation" {
+                        &mut h.distinct_skills
+                    } else {
+                        &mut h.distinct_mcps
+                    };
+                    *total.get_or_insert(0) += 1;
+                    if names.len() < 8 {
+                        names.push(name);
+                    }
                 }
                 continue;
             }
@@ -1224,8 +1283,279 @@ fn activity(
             count: row.get(2)?,
         });
     }
+    if settings.tools && settings.mcp {
+        let mut calls=db.prepare("SELECT json_extract(item_json,'$.server'),json_extract(item_json,'$.tool'),
+            CASE json_extract(item_json,'$.status') WHEN 'completed' THEN 'completed' WHEN 'failed' THEN 'failed'
+            WHEN 'inProgress' THEN 'inProgress' ELSE 'unknown' END,count(*)
+            FROM thread_items WHERE thread_id=? AND item_type='mcpToolCall'
+            AND json_type(item_json,'$.tool')='text' GROUP BY 1,2,3 ORDER BY 4 DESC,1,2,3 LIMIT 8")?;
+        let mut rows = calls.query([id])?;
+        while let Some(row) = rows.next()? {
+            let name = |i: usize| row.get::<_, String>(i).ok().as_deref().and_then(label);
+            if let (Some(server), Some(tool)) = (name(0), name(1)) {
+                tools.push(ToolResult {
+                    tool: format!("{server}.{tool}"),
+                    status: row.get(2)?,
+                    count: row.get(3)?,
+                });
+            }
+        }
+    }
     h.tool_results = tools;
     h.skill_names = skills;
     h.mcp_names = mcps;
     Ok(())
+}
+
+fn agent_details(db: &Connection, id: &str) -> rusqlite::Result<Vec<crate::wire::AgentDetail>> {
+    let mut stmt=db.prepare("SELECT coalesce(nullif(t.agent_nickname,''),t.agent_role),t.model,t.reasoning_effort,e.status,t.tokens_used,t.updated_at-t.created_at
+        FROM thread_spawn_edges e JOIN threads t ON t.id=e.child_thread_id
+        WHERE e.parent_thread_id=? ORDER BY t.updated_at DESC,t.id LIMIT 8")?;
+    stmt.query_map([id], |row| {
+        let text = |i: usize| {
+            row.get::<_, String>(i)
+                .ok()
+                .as_deref()
+                .and_then(label)
+                .map(|v| v.chars().take(64).collect())
+        };
+        Ok(crate::wire::AgentDetail {
+            name: text(0).unwrap_or_else(|| "agent".into()),
+            model: text(1),
+            effort: text(2),
+            status: text(3),
+            tokens: row.get(4).ok(),
+            elapsed: row.get(5).ok(),
+        })
+    })?
+    .collect()
+}
+
+fn config_counts(home: &Path, cwd: &Path, mcp: bool, h: &mut History) {
+    if !cwd.is_absolute() {
+        return;
+    }
+    let mut files = 0;
+    for dir in std::iter::once(home).chain(cwd.ancestors().take(32).filter(|p| *p != home)) {
+        if ["AGENTS.override.md", "AGENTS.md"]
+            .iter()
+            .any(|name| dir.join(name).is_file())
+        {
+            files += 1;
+        }
+        if dir != home && dir.join(".git").exists() {
+            break;
+        }
+    }
+    h.instruction_files = Some(files);
+    if let Ok(bytes) = read_local(&home.join("hooks.json"), 256 * 1024)
+        && let Ok(v) = serde_json::from_slice::<Value>(&bytes)
+        && let Some(events) = v["hooks"].as_object()
+    {
+        h.hooks = Some(
+            events
+                .values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(|group| group["hooks"].as_array())
+                .map(|a| a.len() as u64)
+                .sum(),
+        );
+    }
+    if let Ok(bytes) = read_local(&home.join("config.toml"), 512 * 1024)
+        && let Ok(v) = toml::from_slice::<toml::Value>(&bytes)
+    {
+        h.personality = v
+            .get("personality")
+            .and_then(|v| v.as_str())
+            .and_then(label);
+        let Some(servers) = v
+            .get("mcp_servers")
+            .and_then(|v| v.as_table())
+            .filter(|_| mcp)
+        else {
+            return;
+        };
+        h.configured_mcps = Some(
+            servers
+                .values()
+                .filter(|v| v.get("enabled").and_then(|v| v.as_bool()) != Some(false))
+                .count() as u64,
+        );
+    }
+}
+
+// Read only the edges of the completed turn. Cumulative counters avoid counting
+// repeated quota notifications as extra requests.
+fn last_turn(db: &Connection, home: &Path, id: &str, path: &Path) -> Option<u64> {
+    use std::io::{Seek, SeekFrom};
+    let (start,end):(u64,u64)=db.query_row("SELECT rollout_byte_offset,rollout_end_byte_offset FROM thread_turns WHERE thread_id=? AND status='completed' ORDER BY rollout_ordinal DESC LIMIT 1",[id],|r|Ok((r.get(0)?,r.get(1)?))).ok()?;
+    let path = path.canonicalize().ok()?;
+    if !path.starts_with(home.join("sessions").canonicalize().ok()?)
+        || !path
+            .file_name()?
+            .to_str()?
+            .ends_with(&format!("-{id}.jsonl"))
+    {
+        return None;
+    }
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || end > meta.len() || start >= end {
+        return None;
+    }
+    let size = (end - start).min(262144);
+    let mut counter = |offset, last: bool| {
+        file.seek(SeekFrom::Start(offset)).ok()?;
+        let mut buf = vec![0; size as usize];
+        file.read_exact(&mut buf).ok()?;
+        let mut events = buf.split(|b| *b == b'\n').filter_map(|line| {
+            if !line.windows(13).any(|s| s == b"\"token_count\"") {
+                return None;
+            }
+            let v: Value = serde_json::from_slice(line).ok()?;
+            let p = &v["payload"];
+            if p["type"] != "token_count" {
+                return None;
+            }
+            let info = &p["info"];
+            Some((
+                info["total_token_usage"]["total_tokens"].as_u64()?,
+                info["last_token_usage"]["total_tokens"].as_u64()?,
+            ))
+        });
+        if last {
+            events.next_back()
+        } else {
+            events.next()
+        }
+    };
+    let (first, request) = counter(start, false)?;
+    let (total, _) = counter(end - size, true)?;
+    total.checked_sub(first)?.checked_add(request)
+}
+
+// Opt-in accounting. Each thread advances a high-water mark atomically, so
+// simultaneous panels and resumed sessions cannot double-count a sample.
+fn record_cost(
+    home: &Path,
+    id: &str,
+    cost: f64,
+    started: Option<u64>,
+) -> rusqlite::Result<[u64; 2]> {
+    let now = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+    let day = now.date().to_julian_day();
+    let monday = day - i32::from(now.weekday().number_days_from_monday());
+    let today = started
+        .and_then(|t| OffsetDateTime::from_unix_timestamp(t.try_into().ok()?).ok())
+        .is_some_and(|t| t.to_offset(now.offset()).date() == now.date());
+    let mut db = Connection::open_with_flags(
+        home.canonicalize()
+            .map_err(|_| rusqlite::Error::InvalidPath(home.to_owned()))?
+            .join("hud-cost.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(Duration::from_millis(25))?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS totals(id TEXT PRIMARY KEY,usd REAL);
+        CREATE TABLE IF NOT EXISTS daily(day INTEGER PRIMARY KEY,usd REAL);",
+    )?;
+    let prev: f64 = tx.query_row(
+        "SELECT coalesce((SELECT usd FROM totals WHERE id=?1),?2)",
+        rusqlite::params![id, if today { 0.0 } else { cost }],
+        |r| r.get(0),
+    )?;
+    tx.execute("INSERT INTO totals VALUES(?,?) ON CONFLICT(id) DO UPDATE SET usd=excluded.usd WHERE excluded.usd>totals.usd",rusqlite::params![id,cost])?;
+    if cost > prev {
+        tx.execute(
+            "INSERT INTO daily VALUES(?,?) ON CONFLICT(day) DO UPDATE SET usd=usd+excluded.usd",
+            rusqlite::params![day, cost - prev],
+        )?;
+    }
+    let result=tx.query_row("SELECT coalesce(sum(usd) FILTER(WHERE day=?1),0),coalesce(sum(usd),0) FROM daily WHERE day BETWEEN ?2 AND ?1",[day,monday],|r|Ok([(r.get::<_,f64>(0)?*100.).round() as u64,(r.get::<_,f64>(1)?*100.).round() as u64]))?;
+    tx.commit()?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod detail_tests {
+    use super::*;
+    #[test]
+    fn config_counts_ignore_disabled_servers_and_hook_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir(home.join(".git")).unwrap();
+        std::fs::write(home.join("AGENTS.md"), "").unwrap();
+        std::fs::write(
+            home.join("config.toml"),
+            "personality='friendly'\n[mcp_servers.one]\n[mcp_servers.two]\nenabled=false",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("hooks.json"),
+            r#"{"hooks":{"PreToolUse":[{"hooks":[{"command":"SECRET_CANARY"}]}]}}"#,
+        )
+        .unwrap();
+        let mut h = History::default();
+        config_counts(home, home, true, &mut h);
+        assert_eq!(
+            (h.instruction_files, h.configured_mcps, h.hooks),
+            (Some(1), Some(1), Some(1))
+        );
+        assert_eq!(h.personality.as_deref(), Some("friendly"));
+        assert!(!serde_json::to_string(&h).unwrap().contains("SECRET_CANARY"));
+    }
+
+    #[test]
+    fn repeated_cost_samples_do_not_double_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let sample = |id, cost| {
+            record_cost(
+                dir.path(),
+                id,
+                cost,
+                Some(OffsetDateTime::now_utc().unix_timestamp() as u64),
+            )
+            .unwrap()
+        };
+        assert_eq!(sample("a", 1.25), [125; 2]);
+        assert_eq!(sample("a", 1.25), [125; 2]);
+        assert_eq!(sample("a", 1.), [125; 2]);
+        assert_eq!(sample("a", 1.75), [175; 2]);
+        assert_eq!(sample("b", 0.25), [200; 2]);
+    }
+
+    #[test]
+    fn only_count_completed_turn_and_direct_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::create_dir(home.join("sessions")).unwrap();
+        let file = home.join("sessions/test-a.jsonl");
+        let event = |total, last| {
+            serde_json::json!({"payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":total},"last_token_usage":{"total_tokens":last}}}}).to_string()+"\n"
+        };
+        let turn = event(100, 20) + &event(130, 30) + &event(130, 30);
+        std::fs::write(&file, turn.clone() + &event(200, 70)).unwrap();
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE thread_turns(thread_id,status,rollout_ordinal,rollout_byte_offset,rollout_end_byte_offset);
+        CREATE TABLE threads(id,agent_nickname,agent_role,model,reasoning_effort,tokens_used,updated_at,created_at);
+        INSERT INTO threads VALUES('b',NULL,'reviewer','demo','high',42,60,5);
+        CREATE TABLE thread_spawn_edges(parent_thread_id,child_thread_id,status);
+        INSERT INTO thread_spawn_edges VALUES('a','b','closed');").unwrap();
+        db.execute(
+            "INSERT INTO thread_turns VALUES('a','completed',1,0,?)",
+            [turn.len()],
+        )
+        .unwrap();
+        assert_eq!(last_turn(&db, home, "a", &file), Some(50));
+        assert_eq!(agent_details(&db, "a").unwrap()[0].name, "reviewer");
+        assert!(agent_details(&db, "b").unwrap().is_empty());
+    }
 }

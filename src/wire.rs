@@ -174,7 +174,28 @@ pub struct FileChange {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct AgentDetail {
+    pub name: String,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub status: Option<String>,
+    pub tokens: Option<u64>,
+    pub elapsed: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct History {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_details: Vec<AgentDetail>,
+    pub last_turn_tokens: Option<u64>,
+    pub instruction_files: Option<u64>,
+    pub hooks: Option<u64>,
+    pub personality: Option<String>,
+    pub configured_mcps: Option<u64>,
+    pub cost_cents: Option<[u64; 2]>,
+    pub distinct_skills: Option<u64>,
+    pub distinct_mcps: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cli_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

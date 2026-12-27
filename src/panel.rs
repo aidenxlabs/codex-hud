@@ -555,10 +555,10 @@ impl Layout<'_> {
             }
         }
         let mut details = Vec::<Row>::new();
-        if d.full_panel {
-            if let Some(version) = &h.cli_version {
-                details.push(format!("Codex v{}", version.trim_start_matches('v')).into());
-            }
+        if d.full_panel
+            && let Some(version) = &h.cli_version
+        {
+            details.push(format!("Codex v{}", version.trim_start_matches('v')).into());
         }
         if d.show_auth {
             let mut auth = vec![];
@@ -684,6 +684,12 @@ impl Layout<'_> {
                 ))
                 .into(),
             );
+            if d.track_cost
+                && let Some([today, week]) = s.metrics.history.as_deref().and_then(|h| h.cost_cents)
+            {
+                fields.push(format!("Today ${:.2}", today as f64 / 100.).into());
+                fields.push(format!("Week ${:.2}", week as f64 / 100.).into());
+            }
             if let Some(credits) = &session.credits {
                 fields.push((format!("Credits {credits}")).into());
             }
@@ -710,12 +716,37 @@ impl Layout<'_> {
                 fields.extend(parts.into_iter().map(Row::from));
             }
         }
+        if d.show_session_tokens
+            && let Some(n) = s
+                .metrics
+                .history
+                .as_deref()
+                .and_then(|h| h.last_turn_tokens)
+        {
+            fields.push(format!("Last turn {}", tokens(Some(n))).into());
+        }
         self.group(fields);
     }
 
     fn session_info(&mut self, s: &Snapshot, h: &History) {
         let d = &self.cfg.display;
         let mut status = vec![];
+        if d.show_config {
+            if let Some(n @ 1..) = h.instruction_files {
+                status.push(format!("{n} AGENTS.md"));
+            }
+            if d.show_mcp
+                && let Some(n) = h.configured_mcps
+            {
+                status.push(format!("{n} configured MCPs"));
+            }
+            if let Some(personality) = &h.personality {
+                status.push(format!("Style: {personality}"));
+            }
+            if let Some(n) = h.hooks {
+                status.push(count(n, "hook"));
+            }
+        }
         if d.show_mcp
             && let Some(calls) = h.mcp
         {
@@ -770,6 +801,25 @@ impl Layout<'_> {
         }
         self.group(times);
         self.activity(h);
+        if d.show_agents {
+            for agent in &h.agent_details {
+                let mut parts = vec![format!("◉ {}", agent.name)];
+                if let Some(model) = &agent.model {
+                    let effort = agent.effort.as_deref().unwrap_or("");
+                    parts.push(format!("[{}]", format!("{model} {effort}").trim()));
+                }
+                if let Some(status) = &agent.status {
+                    parts.push(status.clone());
+                }
+                if let Some(seconds) = agent.elapsed {
+                    parts.push(duration(seconds));
+                }
+                if let Some(n) = agent.tokens {
+                    parts.push(format!("{} tokens", tokens(Some(n))));
+                }
+                self.group(parts);
+            }
+        }
         self.files(s);
         self.group(footer);
     }
@@ -819,7 +869,17 @@ impl Layout<'_> {
             }
             let mut tools = Row::default();
             if !names.is_empty() {
-                let title = format!("✓ {label} ({}):", names.len());
+                let total = if label == "Skills" {
+                    h.distinct_skills
+                } else {
+                    h.distinct_mcps
+                }
+                .unwrap_or(names.len() as u64);
+                let title = format!("✓ {label} ({total}):");
+                let mut names = names.clone();
+                if total > names.len() as u64 {
+                    names.push(format!("+{} more", total - names.len() as u64));
+                }
                 let summary = format!("{title} {}", names.join(", "));
                 if summary.width() <= self.width {
                     self.append(

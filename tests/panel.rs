@@ -936,3 +936,44 @@ fn quota_meters_share_a_row_and_keep_empty_tracks_neutral() {
         assert_eq!(track.style.fg, Some(Color::Rgb(83, 100, 120)));
     }
 }
+
+#[test]
+fn extended_details_follow_display_settings() {
+    let mut s = sample();
+    let mut cfg = Settings::default();
+    cfg.display.track_cost = true;
+    s.metrics.history = Some(Box::new(History {
+        agent_details: vec![codex_hud::wire::AgentDetail {
+            name: "reviewer".into(),
+            model: Some("demo".into()),
+            effort: Some("high".into()),
+            tokens: Some(42),
+            ..Default::default()
+        }],
+        hooks: Some(3),
+        last_turn_tokens: Some(123),
+        cost_cents: Some([125, 250]),
+        distinct_mcps: Some(9),
+        mcp_names: vec!["demo".into(); 8],
+        ..Default::default()
+    }));
+    let text = lines(&s, (185, 24), &cfg).join("\n");
+    for field in [
+        "reviewer",
+        "[demo high]",
+        "42 tokens",
+        "3 hooks",
+        "Last turn 123",
+        "Today $1.25",
+        "Week $2.50",
+        "MCPs (9)",
+        "+1 more",
+    ] {
+        assert!(text.contains(field), "{field}: {text}");
+    }
+    cfg.display.show_agents = false;
+    cfg.display.show_config = false;
+    cfg.display.track_cost = false;
+    let text = lines(&s, (185, 24), &cfg).join("\n");
+    assert!(!text.contains("reviewer") && !text.contains("hooks") && !text.contains("Today"));
+}

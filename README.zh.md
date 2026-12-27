@@ -137,10 +137,16 @@ mkdir -p "$HOME/.config/codex-hud"
 | `display.usageValue` | `remaining` 显示剩余比例，`percent` 显示已用比例 |
 | `display.usageCautionThreshold` | 可选的已用额度提醒阈值（0–100）。75% 警告色和 90% 严重警告色优先 |
 | `display.showAgents`、`display.showAgentCount` | 默认均开启。关闭任一项可隐藏子代理数量 |
-| `display.showCost` | 显示 Codex 提供的当前会话费用，暂不提供日、周合计 |
+| `display.showCost` | 显示 Codex 提供的当前会话费用 |
 | `display.contextValue` | 支持 `both`（默认）、`percent`、`tokens`、`remaining` |
 | `display.timeFormat` | `relative`（默认）显示重置倒计时，`absolute` 显示重置时间，`both` 同时显示两者 |
 | `gitStatus.enabled`、`gitStatus.showFileStats` | 分别控制 Git 查询和增删行数及文件名，默认均开启 |
+| `display.trackCost` | 默认关闭。开启后在 Codex 主目录的 `hud-cost.sqlite` 保存线程 ID、累计美元费用和每日增量，显示 Today 和 Week |
+| `display.showConfig` | 默认开启。统计用户目录和项目路径上的 AGENTS.md（同目录优先 override）、用户 hooks.json 中的钩子，以及用户 config.toml 中未禁用的 MCP 和 personality。仅反映配置文件，实际加载情况可能不同 |
+
+费用统计需要完整面板、showCost 和 Codex 返回美元数值。按本机日期统计，周一开始新一周，无法获取时区时使用 UTC。当日新建的会话首次计入全部费用，较早会话以首次观察值为基线，之后只计入新增费用。跨日新增费用归入观察当天，未观察到的会话不会计入。
+
+Last turn 根据最近已完成轮次的本地 JSONL 记录计算，最多各读取首尾 256 KiB，仅传递 token 数字。缺少有效记录时隐藏。子代理按最近更新排序，最多列出 8 个直接子代理，显示名称、模型、推理强度、关联状态、创建至最后更新的时长和 token 用量。MCP 工具明细最多显示 8 组，需同时开启 showMcp 和 showTools。
 
 `display.nativeStatusline` 设为 `off` 时，辅助进程通过独立的伪终端转发本次会话的 Codex 标准输出，前 15 秒会隐藏 Codex CLI 0.179.0 在快捷键上方绘制的 `Initializing status line…`。键盘输入仍直接交给 Codex。如果无法分配伪终端，或新版 Codex 改变绘制格式，启动提示可能再次出现。
 
