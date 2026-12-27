@@ -59,6 +59,61 @@ fn lines(s: &Snapshot, size: (u16, u16), cfg: &Settings) -> Vec<String> {
 }
 
 #[test]
+fn context_follows_the_model_even_when_its_label_is_hidden() {
+    let home = tempfile::tempdir().unwrap();
+    let mut cfg = Settings::default();
+    cfg.display.show_model = false;
+    let mut collector = Collector::new(cfg.clone(), home.path().into());
+    let mut row = |id: Option<&str>, name: &str, window: u64, used: Option<u64>, pct: u8| {
+        let status = serde_json::from_value(serde_json::json!({"thread":{
+            "id":"same-thread", "model":{"id":id, "display_name":name},
+            "usage":{"context":{"used_tokens":used, "context_window_size":window,
+                "used_percentage":pct}}
+        }}))
+        .unwrap();
+        let snapshot = collector.update(status, 0);
+        lines(&snapshot, (100, 20), &cfg)
+            .into_iter()
+            .find(|line| line.starts_with("Context "))
+            .unwrap()
+    };
+    let astra = Some("gpt-6.3-astra");
+    for (window, pct) in [(258_400, 2), (828_400, 1)] {
+        let line = row(astra, "Astra", window, Some(17_368), pct);
+        assert!(line.contains("2% (17k/1.05M)"), "{line}");
+    }
+    let line = row(astra, "Astra", 258_400, Some(210_000), 80);
+    assert!(line.contains("██░░░░░░░░ 20% (210k/1.05M)"), "{line}");
+    let line = row(Some("gpt-5.4-mini"), "Astra", 258_400, Some(200_000), 75);
+    assert!(line.contains("█████░░░░░ 50% (200k/400k)"), "{line}");
+    let line = row(
+        Some("gpt-5.4-2026-03-05"),
+        "GPT",
+        258_400,
+        Some(105_000),
+        40,
+    );
+    assert!(line.contains("10% (105k/1.05M)"), "{line}");
+    let line = row(None, "GPT-6.1 Terra", 475_000, Some(105_000), 20);
+    assert!(line.contains("10% (105k/1.05M)"), "{line}");
+    let line = row(astra, "Astra", 272_000, None, 0);
+    assert!(line.contains("0% (—/1.05M)"), "{line}");
+    let line = row(astra, "Astra", 272_000, None, 28);
+    assert!(line.contains("— (—/1.05M)"), "{line}");
+    let line = row(
+        Some("gpt-6.3-astra-custom"),
+        "Custom",
+        258_400,
+        Some(1234),
+        9,
+    );
+    assert!(
+        line.contains("1234 tokens") && !line.contains("258k"),
+        "{line}"
+    );
+}
+
+#[test]
 fn labels_never_cut_a_zwj_sequence() {
     let home = tempfile::tempdir().unwrap();
     let mut collector = Collector::new(Settings::default(), home.path().into());

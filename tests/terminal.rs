@@ -899,7 +899,7 @@ fn native_hints_and_single_sender() -> Result<()> {
         wait(
             || {
                 t.drain();
-                f.capture("%1").contains("80k/258k")
+                f.capture("%1").contains("8% (80k/1.05M)")
             },
             "nonzero context before switching threads",
         );
@@ -911,7 +911,7 @@ fn native_hints_and_single_sender() -> Result<()> {
             || {
                 t.drain();
                 let panel = f.capture("%1");
-                panel.contains(" 0% (—/272k)") && !f.capture("%0").contains("Context")
+                panel.contains(" 0% (—/1.05M)") && !f.capture("%0").contains("Context")
             },
             "reset HUD context before another turn",
         );

@@ -49,6 +49,44 @@ pub struct Model {
     pub display_name: Option<String>,
     pub reasoning_level: Option<String>,
 }
+
+impl Model {
+    /// Published model capacities (https://developers.openai.com/api/docs/models).
+    /// Codex's catalog and status line describe CLI budgets, which can be smaller.
+    pub(crate) fn context_limit(&self) -> Option<u64> {
+        let id = self
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(self.display_name.as_deref())?;
+        let name = id.trim().to_ascii_lowercase().replace(' ', "-");
+        // Dated API snapshots have the same capacity as their base model.
+        let slug = name
+            .rsplit_once("-20")
+            .filter(|(_, date)| {
+                date.len() == 8
+                    && date
+                        .split('-')
+                        .all(|part| part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .map_or(name.as_str(), |(base, _)| base);
+        Some(match slug {
+            "gpt-6.3-astra" | "gpt-6.2-astra" | "gpt-6.2-sol" | "gpt-6.1-terra" | "gpt-6.1-sol"
+            | "gpt-6-astra" | "gpt-6-sol" | "gpt-6-luna" | "gpt-5.6-sol" | "gpt-5.6-terra"
+            | "gpt-5.6-luna" | "gpt-5.5" | "gpt-5.5-pro" | "gpt-5.4" | "gpt-5.4-pro" => 1_050_000,
+            "gpt-5.4-mini" | "gpt-5.4-nano" | "gpt-5.3-codex" | "gpt-5.2-codex" | "gpt-5.2"
+            | "gpt-5.2-pro" | "gpt-5.1" | "gpt-5.1-codex" | "gpt-5.1-codex-max"
+            | "gpt-5.1-codex-mini" | "gpt-5-codex" | "gpt-5" | "gpt-5-pro" | "gpt-5-mini"
+            | "gpt-5-nano" => 400_000,
+            "gpt-5.3-codex-spark" => 128_000,
+            "gpt-4.1" | "gpt-4.1-mini" | "gpt-4.1-nano" => 1_047_576,
+            "o3" => 200_000,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Deserialize)]
 pub struct Usage {
     pub context: Option<Context>,

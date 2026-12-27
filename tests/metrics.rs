@@ -36,8 +36,8 @@ fn panel_frame_accepts_only_named_safe_metrics() {
 fn state(id: &str, dir: &Path) -> Status {
     serde_json::from_value(json!({
         "thread":{"id":id,"workspace":{"cwd":dir},"name":"test",
-          "model":{"display_name":"\u{1b}[31mDemo\u{1b}[0m", "reasoning_level":"hi\ngh"},
-          "usage":{"context":{"used_tokens":2,"context_window_size":8},
+          "model":{"id":"gpt-5.4-mini","display_name":"\u{1b}[31mDemo\u{1b}[0m", "reasoning_level":"hi\ngh"},
+          "usage":{"context":{"used_tokens":100000,"context_window_size":258400},
             "total":{"total_input_tokens":0,"output_tokens":9,"cache_read_input_tokens":0},
             "cost":{"total_cost_usd":0.25,"total_credits":0}},
           "body":"SECRET_CANARY","arguments":"SECRET_CANARY","output":"SECRET_CANARY"},

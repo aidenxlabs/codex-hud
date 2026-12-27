@@ -85,6 +85,10 @@ pub(crate) fn context_text(metrics: &Metrics, display: &Display, width: Option<u
     let session = metrics.session.as_deref();
     let current = session.and_then(|s| s.context_tokens);
     let window = session.and_then(|s| s.context_window);
+    let capacity = || match window {
+        Some(n) if n >= 1_000_000 && n % 100_000 != 0 => format!("{:.2}M", n as f64 / 1_000_000.0),
+        _ => tokens(window),
+    };
     let mode = display.context_value.as_str();
     let Some(current) = current else {
         return match mode {
@@ -92,7 +96,7 @@ pub(crate) fn context_text(metrics: &Metrics, display: &Display, width: Option<u
             "both" if width.is_some_and(|w| w >= 21) && window.is_some() => format!(
                 "{} (—/{})",
                 number(used.map(|p| format!("{p}%"))),
-                tokens(window)
+                capacity()
             ),
             _ => percent(used, "used"),
         };
@@ -107,7 +111,7 @@ pub(crate) fn context_text(metrics: &Metrics, display: &Display, width: Option<u
         "tokens" => exact(),
         "both" if width.is_none() => format!("{p}% used {}", exact()),
         "both" if width.is_some_and(|w| w >= 21) => {
-            format!("{p}% ({}/{})", tokens(Some(current)), tokens(window))
+            format!("{p}% ({}/{})", tokens(Some(current)), capacity())
         }
         _ => percent(Some(p), "used"),
     }

@@ -483,6 +483,7 @@ impl Metrics {
         let thread = status.thread;
         if let Some(t) = &thread {
             if let Some(model) = &t.model {
+                session.context_window = model.context_limit();
                 if d.show_model {
                     session.model = model
                         .display_name
@@ -514,12 +515,13 @@ impl Metrics {
         let usage = thread.and_then(|t| t.usage);
         let ctx = usage.as_ref().and_then(|u| u.context.as_ref());
         session.context_tokens = ctx.and_then(|c| c.used_tokens);
-        session.context_window = ctx.and_then(|c| c.context_window_size).filter(|n| *n > 0);
-        self.context_used_pct = ctx
-            .and_then(|c| c.used_percentage)
-            .filter(|p| (0.0..=100.0).contains(p))
-            .map(|p| p.round() as u8)
-            .or_else(|| percent(session.context_tokens?, session.context_window?));
+        self.context_used_pct = match (session.context_tokens, session.context_window) {
+            (Some(used), Some(limit)) => percent(used.min(limit), limit),
+            // On a fresh thread Codex reports zero before the first token count.
+            // Other native percentages are relative to the CLI budget.
+            (None, _) if ctx.and_then(|c| c.used_percentage) == Some(0.0) => Some(0),
+            _ => None,
+        };
         let total = usage.as_ref().and_then(|u| u.total.as_ref());
         self.cache_hit_pct =
             total.and_then(|t| percent(t.cache_read_input_tokens?, t.total_input_tokens?));

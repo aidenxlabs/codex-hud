@@ -9,9 +9,9 @@ Codex HUD 是用 Rust 编写的 Codex CLI 启动器。它创建独立的 tmux �
 以下是宽屏下的部分示例数据。
 
 ```text
-[GPT-Demo ◔ medium] │ /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer" │ ⏱ 6m 14s
+[GPT-6.3-Astra ◔ medium] │ /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer" │ ⏱ 6m 14s
 Codex v0.179.0 │ out: 47.8 tok/s
-Context    ██░░░░░░░░ 15% (45k/300k)
+Context    ██░░░░░░░░ 15% (158k/1.05M)
 Usage   5h ░░░░░░░░░░ 0% left ↻ 1h 00m +20% pace │ Weekly     ████████░░ 81% left ↻ 5d 06h -6% pace
 Approx RAM ████░░░░░░ 9.1 GB / 24 GB (38%)
 Cache hit 96.7%
@@ -25,6 +25,8 @@ Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)
 ```
 
 默认情况下，**5h 和 Weekly 显示剩余额度，Context 显示已用上下文**。宽度允许时，两项额度始终并排显示。重置时间前会出现 `↻`。重置后，该周期的旧额度和 pace 会隐藏，直到收到新数据。缺失的数值用 `—` 表示。
+
+Context 按当前模型的[官方上下文上限](https://developers.openai.com/api/docs/models)计算占用率。切换模型时，分母、百分比和进度条同步更新。Codex CLI 仍可能根据自身配置提前压缩上下文。遇到未收录的模型，HUD 仅显示可用的已用 token 数，省略上限。
 
 面板可见时，即使 Codex 空闲，HUD 也会每 3 秒检查 Git，每 2 秒检查已启用的历史统计。同一线程、同一目录下，后台查询 Git 时会保留上一次的结果，直到查询结束。日常更新只写入当前页上有变化的字符和样式。画面不变时，HUD 不向终端写入内容。
 
