@@ -309,7 +309,7 @@ impl Layout<'_> {
         ])
     }
 
-    fn meters(&mut self, s: &Snapshot, height: usize) {
+    fn meters(&mut self, s: &Snapshot) {
         let m = &s.metrics;
         let d = &self.cfg.display;
         let mut context = self.context(s);
@@ -329,12 +329,19 @@ impl Layout<'_> {
         self.push(context);
         let meters = m.usage_windows(self.now).map(|w| UsageMeter::new(w, d));
         let [five, week] = &meters;
-        // Only short panes share a row. Reserve both values before adding detail.
+        // Reserve both values before adding detail.
         let required = five.min_width() + 3 + week.min_width();
-        if height <= 3 && required <= self.width {
+        if required <= self.width {
             let mut row = Row::default();
             if required + 6 <= self.width {
-                row.push_span(Span::styled("Usage ", style(self.cfg, "label")));
+                row.push_span(Span::styled(
+                    if self.width >= required + 28 {
+                        "Usage   "
+                    } else {
+                        "Usage "
+                    },
+                    style(self.cfg, "label"),
+                ));
             }
             let extra = (self.width - required - row.width()) / 2;
             row.spans
@@ -369,7 +376,13 @@ impl Layout<'_> {
         let suffix = meter.timing(d, self.now, available);
         let mut row = Row::default();
         if d.usage_bar_enabled && meter.value.is_some() {
-            let pad = if compact { label.len() } else { 8 };
+            let pad = if compact && name == "Weekly" && width >= meter.min_width() + 17 {
+                11
+            } else if compact {
+                label.len()
+            } else {
+                8
+            };
             if let Some(size) = [10, 6]
                 .into_iter()
                 .find(|size| pad + size + 1 + meter.text.width() + suffix.width() <= width)
@@ -403,7 +416,14 @@ impl Layout<'_> {
         if amount.width() + 8 > self.width {
             return Line::from(amount);
         }
-        let mut row = Line::from(Span::styled("Context ", style(self.cfg, "label")));
+        let mut row = Line::from(Span::styled(
+            if self.width >= amount.width() + 22 {
+                "Context    "
+            } else {
+                "Context "
+            },
+            style(self.cfg, "label"),
+        ));
         let bar = self.bar(used, 10, key);
         if d.show_context_bar && bar.width() + amount.width() + 8 <= self.width {
             row.spans.extend(bar.spans);
@@ -501,7 +521,7 @@ impl Layout<'_> {
             && let Some(path) = &session.project
         {
             let path = fit(path, self.width, true);
-            self.append(&mut line, " ", Span::styled(path, style(cfg, "project")));
+            self.append(&mut line, " │ ", Span::styled(path, style(cfg, "project")));
         }
         for git in self.git(s) {
             self.append(&mut line, " ", git);
@@ -515,20 +535,29 @@ impl Layout<'_> {
                 format!("\"{}\"", fit(name, self.width.saturating_sub(2), false)),
             );
         }
+        if d.full_panel {
+            if d.show_duration
+                && let Some(start) = h.started_at
+            {
+                self.append(
+                    &mut line,
+                    " │ ",
+                    format!("⏱ {}", duration(self.now.saturating_sub(start))),
+                );
+            }
+            if d.show_agents
+                && let Some(n) = h.agents
+            {
+                self.append(&mut line, " │ ", format!("Agents: {n}"));
+            }
+            if !line.spans.is_empty() {
+                self.push(std::mem::take(&mut line));
+            }
+        }
         let mut details = Vec::<Row>::new();
         if d.full_panel {
             if let Some(version) = &h.cli_version {
                 details.push(format!("Codex v{}", version.trim_start_matches('v')).into());
-            }
-            if d.show_duration
-                && let Some(start) = h.started_at
-            {
-                details.push(format!("⏱ {}", duration(self.now.saturating_sub(start))).into());
-            }
-            if d.show_speed
-                && let Some(speed) = s.metrics.output_per_second(self.now * 1000)
-            {
-                details.push(format!("out: {speed:.1} tok/s").into());
             }
         }
         if d.show_auth {
@@ -545,10 +574,11 @@ impl Layout<'_> {
                 details.push(Span::styled(auth.join(" · "), style(cfg, "project")).into());
             }
         }
-        // Move the whole session summary down before wrapping individual fields.
-        let extra: usize = details.iter().map(|field| 3 + field.width()).sum();
-        if !line.spans.is_empty() && line.width() + extra > self.width {
-            self.push(std::mem::take(&mut line));
+        if d.full_panel
+            && d.show_speed
+            && let Some(speed) = s.metrics.output_per_second(self.now * 1000)
+        {
+            details.push(format!("out: {speed:.1} tok/s").into());
         }
         for field in details {
             self.append(&mut line, " │ ", field);
@@ -556,6 +586,9 @@ impl Layout<'_> {
         if !line.spans.is_empty() {
             self.push(line);
         }
+    }
+    fn files(&mut self, s: &Snapshot) {
+        let cfg = self.cfg;
         if cfg.git_status.enabled
             && cfg.git_status.show_file_stats
             && let Some(git) = &s.metrics.git
@@ -568,8 +601,16 @@ impl Layout<'_> {
                     self.width.saturating_sub(1 + diff.width()),
                     true,
                 );
-                let text = format!("~{name}{diff}");
-                self.append(&mut files, " ", Span::styled(text, style(cfg, "gitBranch")));
+                self.append(
+                    &mut files,
+                    "  ",
+                    Line::from(vec![
+                        Span::styled(format!("~{name}("), style(cfg, "warning")),
+                        Span::styled(format!("+{}", file.added), style(cfg, "usage")),
+                        Span::styled(format!(" -{}", file.removed), style(cfg, "critical")),
+                        Span::raw(")"),
+                    ]),
+                );
             }
             if git.more_files > 0 {
                 self.append(&mut files, " ", format!("+{} more", git.more_files));
@@ -583,6 +624,25 @@ impl Layout<'_> {
     fn resources(&mut self, s: &Snapshot, session: &Session) {
         let d = &self.cfg.display;
         let mut fields: Vec<Row> = vec![];
+        if d.full_panel
+            && d.show_memory_usage
+            && let Some((used, total)) = memory()
+        {
+            let pct = (100.0 * used / total).round() as u8;
+            let bar = self.bar(Some(pct), 10, "gitBranch");
+            let value = format!("{used:.1} GB / {total:.0} GB ({pct}%)");
+            if 11 + bar.width() + value.width() <= self.width {
+                let mut row = Row::from("Approx RAM ");
+                row.spans.extend(bar.spans);
+                row.push_span(value);
+                fields.push(row);
+            } else if 11 + value.width() <= self.width {
+                fields.push((format!("Approx RAM {value}")).into());
+            } else {
+                fields.push((format!("RAM {pct}%")).into());
+            }
+        }
+        self.group(std::mem::take(&mut fields));
         if d.show_cache_hit_rate {
             let hit = match (session.cache_read_tokens, session.input_tokens) {
                 (Some(r), Some(n)) if n > 0 && r <= n => {
@@ -607,23 +667,8 @@ impl Layout<'_> {
                 fields.push((format!("Other input {}", tokens(Some(n)))).into());
             }
         }
-        if d.full_panel
-            && d.show_memory_usage
-            && let Some((used, total)) = memory()
-        {
-            let pct = (100.0 * used / total).round() as u8;
-            let bar = self.bar(Some(pct), 10, "label");
-            let value = format!("{used:.1} GB / {total:.0} GB ({pct}%)");
-            if 11 + bar.width() + value.width() <= self.width {
-                let mut row = Row::from("Approx RAM ");
-                row.spans.extend(bar.spans);
-                row.push_span(value);
-                fields.push(row);
-            } else if 11 + value.width() <= self.width {
-                fields.push((format!("Approx RAM {value}")).into());
-            } else {
-                fields.push((format!("RAM {pct}%")).into());
-            }
+        if d.full_panel {
+            self.group(std::mem::take(&mut fields));
         }
         if d.show_cost {
             fields.push(
@@ -668,7 +713,7 @@ impl Layout<'_> {
         self.group(fields);
     }
 
-    fn session_info(&mut self, h: &History) {
+    fn session_info(&mut self, s: &Snapshot, h: &History) {
         let d = &self.cfg.display;
         let mut status = vec![];
         if d.show_mcp
@@ -676,16 +721,17 @@ impl Layout<'_> {
         {
             status.push(count(calls, "MCP call"));
         }
+        let mut footer = vec![];
         if h.active_since.is_some() {
-            status.push("◐ active".into());
+            footer.push("◐ active".into());
         } else if h.turns.is_some() {
-            status.push("○ idle".into());
+            footer.push("○ idle".into());
         }
         if let Some(mode) = &h.approval {
-            status.push(format!("perm: {mode}"));
+            footer.push(format!("perm: {mode}"));
         }
         if let Some(mode) = &h.sandbox {
-            status.push(format!("sandbox: {mode}"));
+            footer.push(format!("sandbox: {mode}"));
         }
         if let Some(n) = h.turns {
             status.push(count(n, "turn"));
@@ -694,11 +740,6 @@ impl Layout<'_> {
             && let Some(n @ 1..) = h.compactions
         {
             status.push(count(n, "compaction"));
-        }
-        if d.show_agents
-            && let Some(n @ 1..) = h.agents
-        {
-            status.push(count(n, "agent"));
         }
         if d.show_todos {
             if let Some(n @ 1..) = h.plans {
@@ -713,8 +754,7 @@ impl Layout<'_> {
                 ));
             }
         }
-        self.group(status);
-        let mut times = vec![];
+        let mut times = status;
         if d.show_session_start_date
             && let Some(at) = h.started_at
         {
@@ -729,6 +769,9 @@ impl Layout<'_> {
             ));
         }
         self.group(times);
+        self.activity(h);
+        self.files(s);
+        self.group(footer);
     }
 
     fn activity(&mut self, h: &History) {
@@ -764,6 +807,9 @@ impl Layout<'_> {
                 }
             }
         }
+        if !tools.spans.is_empty() {
+            self.push(tools);
+        }
         for (show, label, count, names) in [
             (d.show_skills, "Skills", h.skills, &h.skill_names),
             (d.show_mcp, "MCPs", h.mcp, &h.mcp_names),
@@ -771,11 +817,16 @@ impl Layout<'_> {
             if !show {
                 continue;
             }
+            let mut tools = Row::default();
             if !names.is_empty() {
-                let title = format!("{label} ({}):", names.len());
+                let title = format!("✓ {label} ({}):", names.len());
                 let summary = format!("{title} {}", names.join(", "));
                 if summary.width() <= self.width {
-                    self.append(&mut tools, " │ ", summary);
+                    self.append(
+                        &mut tools,
+                        " │ ",
+                        Span::styled(summary, style(self.cfg, "gitBranch")),
+                    );
                 } else {
                     self.append(&mut tools, " │ ", title);
                     for (i, name) in names.iter().enumerate() {
@@ -785,9 +836,9 @@ impl Layout<'_> {
             } else if let Some(n @ 1..) = count {
                 self.append(&mut tools, " │ ", format!("{label} ({n})"));
             }
-        }
-        if !tools.spans.is_empty() {
-            self.push(tools);
+            if !tools.spans.is_empty() {
+                self.push(tools);
+            }
         }
     }
 
@@ -799,29 +850,16 @@ impl Layout<'_> {
         let h = s.metrics.history.as_deref().unwrap_or(&history);
         self.header(s, session, h);
         let header = self.rows.len();
-        self.meters(s, height);
+        self.meters(s);
         // Long paths and file lists must not push the meters off page one.
         if header > 1 && (height < 6 || self.rows.len() > height) {
             self.rows[1..].rotate_left(header - 1);
         }
         self.resources(s, session);
         if d.full_panel {
-            self.session_info(h);
-            let start = self.rows.len();
-            self.activity(h);
-            // A divider should never occupy the last row or create a page.
-            if self.rows.len() > start
-                && start % height + 1 < height
-                && !self.rows.len().is_multiple_of(height)
-            {
-                self.rows.insert(
-                    start,
-                    Line::from(Span::styled(
-                        "─".repeat(self.width),
-                        style(self.cfg, "track"),
-                    )),
-                );
-            }
+            self.session_info(s, h);
+        } else {
+            self.files(s);
         }
         self.rows
     }
@@ -1235,7 +1273,7 @@ mod tests {
             panel.redraw(&mut term, &cfg, true).unwrap();
         }
         assert_eq!(panel.page, 5);
-        term.backend_mut().resize(204, 2);
+        term.backend_mut().resize(204, 3);
         panel.redraw(&mut term, &cfg, false).unwrap();
         assert_eq!(panel.page, 1);
         term.backend_mut().resize(204, 10);

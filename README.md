@@ -9,19 +9,22 @@ Scroll over the upper pane to browse the transcript. In fullscreen mode Codex ha
 Here are a few sample rows from a wide terminal.
 
 ```text
-[GPT-Demo ◔ medium] /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer" │ Codex v0.179.0 │ ⏱ 6m 14s │ out: 47.8 tok/s
-~metrics.rs(+31 -40) ~panel.rs(+2 -3)
-Context ██░░░░░░░░ 15% (45k/300k)
-5h      ░░░░░░░░░░ 0% left ↻ 1h 00m +20% pace
-Weekly  ████████░░ 81% left ↻ 5d 06h -6% pace
-Cache hit 96.7% │ Approx RAM ████░░░░░░ 9.1 GB / 24 GB (38%) │ Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)
-4 MCP calls │ ○ idle │ perm: on-request │ sandbox: workspace-write │ 2 turns
-Started: 2026-12-21 21:27 │ Last 09s ago
-──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-✓ run_command ×7 │ ✗ run_command ×2 │ ✓ edit_file ×4 │ Skills (2): review, verify │ MCPs (1): codegraph
+[GPT-Demo ◔ medium] │ /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer" │ ⏱ 6m 14s
+Codex v0.179.0 │ out: 47.8 tok/s
+Context    ██░░░░░░░░ 15% (45k/300k)
+Usage   5h ░░░░░░░░░░ 0% left ↻ 1h 00m +20% pace │ Weekly     ████████░░ 81% left ↻ 5d 06h -6% pace
+Approx RAM ████░░░░░░ 9.1 GB / 24 GB (38%)
+Cache hit 96.7%
+Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)
+4 MCP calls │ 2 turns │ Started: 2026-12-21 21:27 │ Last 09s ago
+✓ run_command ×7 │ ✗ run_command ×2 │ ✓ edit_file ×4
+✓ Skills (2): review, verify
+✓ MCPs (1): codegraph
+~metrics.rs(+31 -40)  ~panel.rs(+2 -3)
+○ idle │ perm: on-request │ sandbox: workspace-write
 ```
 
-By default, **5h and Weekly show quota remaining and Context shows tokens used**. Each meter has its own row. In panes under four rows tall, the quotas share a row if they fit. A `↻` marks the next reset. After a reset, the expired quota and pace disappear until Codex reports fresh data. A dash (`—`) means the value is unavailable.
+By default, **5h and Weekly show quota remaining and Context shows tokens used**. The quotas share a row whenever both values fit. A `↻` marks the next reset. After a reset, the expired quota and pace disappear until Codex reports fresh data. A dash (`—`) means the value is unavailable.
 
 While visible, the HUD checks Git every three seconds and enabled history metrics every two seconds, even when Codex is idle. The previous Git result stays visible during a refresh for the same thread and working directory. The HUD writes only changed characters and styles on the visible page. An unchanged page produces no terminal output.
 

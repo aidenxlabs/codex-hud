@@ -584,7 +584,7 @@ fn git_line_summary_is_between_project_and_quoted_title() {
     session.name = Some("Refine the footer".into());
     let wide = lines(&s, (204, 10), &cfg);
     assert!(wide.iter().any(|row| {
-        row.contains(r#"] /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer""#)
+        row.contains(r#"] │ /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer""#)
             && !row.contains("Context")
     }));
     let split = lines(&s, (40, 10), &cfg);
@@ -729,7 +729,7 @@ fn session_rows_move_up_when_optional_details_are_missing() {
         let rows = lines(&s, (172, height), &cfg);
         let tokens = rows.iter().position(|row| row.contains("Tokens ")).unwrap();
         assert!(rows[tokens + 1].starts_with("5 MCP calls"), "{rows:?}");
-        assert_eq!(rows[tokens + 2], "─".repeat(172));
+        assert!(rows[tokens + 2].starts_with("MCPs (5)"));
         assert!(rows.iter().all(|row| !row.trim().is_empty()));
     }
 }
@@ -805,43 +805,39 @@ fn expanded_layout_matches_project_meters_and_activity_order() {
         skill_names: vec!["review".into(), "verify".into()],
         ..Default::default()
     }));
-    let rows = lines(&s, (185, 8), &cfg);
+    let rows = lines(&s, (185, 15), &cfg);
     let text = rows.join("\n");
-    assert!(!text.contains("F8 "), "{text}");
-    assert!(rows[0].starts_with(r#"[GPT-Demo ◔ medium] /workspace/demo git:(main* [+847 -31]) │ "Refine the footer" │ Codex v0.179.0 │ ⏱ 6m "#));
-    assert!(rows[0].ends_with("s │ out: 47.8 tok/s │ Workspace · demo"));
-    assert_eq!(rows[1], "~metrics.rs(+646 -30) ~panel.rs(+201 -1)");
-    assert_eq!(rows[2], "Context ██░░░░░░░░ 15% (69k/1.0M) │ Usage —");
-    assert!(rows[3].starts_with("Cache hit 96.7% │ "));
-    #[cfg(target_os = "macos")]
-    assert!(rows[3].contains(" │ Approx RAM "));
-    assert!(rows[3].ends_with(" │ Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)"));
-    assert!(text.contains("○ idle │ perm: on-request │ sandbox: workspace-write"));
-    assert!(text.contains("Started: ") && text.contains(" │ Last "));
-    assert!(rows[5].ends_with(" ago"), "{rows:?}");
-    assert_eq!(rows[6], "─".repeat(185));
+    assert!(!text.contains("F8 "));
+    assert!(rows[0].starts_with(r#"[GPT-Demo ◔ medium] │ /workspace/demo git:(main* [+847 -31]) │ "Refine the footer" │ ⏱ 6m "#));
     assert_eq!(
-        rows[7],
-        "✓ run_command ×7 │ ✗ edit_file ×2 │ Skills (2): review, verify │ MCPs (1): codegraph"
+        rows[1],
+        "Codex v0.179.0 │ Workspace · demo │ out: 47.8 tok/s"
     );
-    for height in [9, 15] {
-        let expanded = lines(&s, (185, height), &cfg);
-        assert_eq!(expanded.len(), 8);
-        assert!(expanded[4].starts_with("4 MCP calls │ ○ idle"));
-        assert_eq!(expanded[7], rows[7]);
+    assert_eq!(rows[2], "Context    ██░░░░░░░░ 15% (69k/1.0M) │ Usage —");
+    #[cfg(target_os = "macos")]
+    assert!(rows[3].starts_with("Approx RAM "));
+    let tail = &rows[rows.len() - 8..];
+    assert_eq!(tail[0], "Cache hit 96.7%");
+    assert_eq!(
+        tail[1],
+        "Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)"
+    );
+    assert!(tail[2].starts_with("4 MCP calls │ 2 turns │ Started: ") && tail[2].ends_with(" ago"));
+    assert_eq!(tail[3], "✓ run_command ×7 │ ✗ edit_file ×2");
+    assert_eq!(tail[4], "✓ Skills (2): review, verify");
+    assert_eq!(tail[5], "✓ MCPs (1): codegraph");
+    assert_eq!(tail[6], "~metrics.rs(+646 -30)  ~panel.rs(+201 -1)");
+    assert_eq!(
+        rows.last().unwrap(),
+        "○ idle │ perm: on-request │ sandbox: workspace-write"
+    );
+    for height in [7, 9] {
+        let tight = lines(&s, (185, height), &cfg);
+        assert!(tight[height as usize - 1].contains("F8 1/2"));
+        assert!(tight[2].starts_with("Context "));
     }
-    let mut manual = cfg.clone();
-    manual.panel_height = Some(9);
-    assert_eq!(lines(&s, (185, 9), &manual).len(), 8);
-
-    let tight = lines(&s, (185, 7), &cfg);
-    assert_eq!(tight.len(), 7);
-    assert_eq!(tight[6], rows[7]);
-
     let medium = lines(&s, (128, 14), &cfg);
-    assert!(medium[0].ends_with("\"Refine the footer\""));
-    assert!(medium[1].starts_with("Codex v0.179.0 │ ⏱ "));
-    assert!(medium[1].ends_with(" │ Workspace · demo"));
+    assert_eq!(medium[1], rows[1]);
     for width in [32, 48, 80, 100, 130, 185] {
         let rows = lines(&s, (width, 40), &cfg);
         for row in &rows {
@@ -917,7 +913,7 @@ async fn panel_stays_blank_on_resize_and_late_registration_until_first_snapshot(
 }
 
 #[test]
-fn meters_get_separate_aligned_rows_and_keep_empty_tracks_neutral() {
+fn quota_meters_share_a_row_and_keep_empty_tracks_neutral() {
     let mut cfg = Settings::default();
     cfg.colors.insert("track".into(), "#536478".into());
     for width in [84, 120, 204] {
@@ -927,9 +923,11 @@ fn meters_get_separate_aligned_rows_and_keep_empty_tracks_neutral() {
             .iter()
             .position(|row| row.to_string().starts_with("Context "))
             .unwrap();
-        assert!(rows[i].to_string().starts_with("Context ░░░░░░░░░░ "));
-        assert_eq!(rows[i + 1].to_string(), "5h      ░░░░░░░░░░ 0% left");
-        assert_eq!(rows[i + 2].to_string(), "Weekly  ████████░░ 81% left");
+        assert!(rows[i].to_string().starts_with("Context    ░░░░░░░░░░ "));
+        assert_eq!(
+            rows[i + 1].to_string(),
+            "Usage   5h ░░░░░░░░░░ 0% left │ Weekly     ████████░░ 81% left"
+        );
         let track = rows[i + 1]
             .spans
             .iter()
