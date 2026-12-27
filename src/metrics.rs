@@ -27,6 +27,7 @@ use std::{
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 pub struct Settings {
@@ -186,6 +187,7 @@ impl Settings {
                 if matches!(k.as_str(), "barFilled" | "barEmpty") {
                     if let Some(s) = v.as_str()
                         && s.graphemes(true).count() == 1
+                        && s.width() == 1
                         && sanitize(s) == s
                         && !s.trim().is_empty()
                     {
@@ -463,7 +465,10 @@ impl Metrics {
             .unwrap_or(0);
         let ms = h.elapsed_ms.unwrap_or_default().saturating_add(active);
         let output = self.session.as_ref()?.output_tokens?;
-        (ms > 0).then(|| output as f64 * 1000.0 / ms as f64)
+        if ms == 0 {
+            return None;
+        }
+        Some(output as f64 * 1000.0 / ms as f64)
     }
 
     pub(crate) fn refresh(&mut self, status: Status, settings: &Settings) {
@@ -549,10 +554,11 @@ impl Metrics {
             let w = [p.primary_limit.as_ref(), p.secondary_limit.as_ref()]
                 .into_iter()
                 .flatten()
-                .find(|w| {
-                    w.window_minutes == Some(minutes) && w.used_percent.is_some_and(|v| v >= 0.0)
-                });
-            let used = w.and_then(|w| w.used_percent).map(|v| v.min(100.0));
+                .find(|w| w.window_minutes == Some(minutes));
+            let used = w
+                .and_then(|w| w.used_percent)
+                .filter(|v| *v >= 0.0)
+                .map(|v| v.min(100.0));
             let left = used.map(|v| 100 - v.round() as u8);
             let reset = w
                 .and_then(|w| w.resets_at)
@@ -587,15 +593,19 @@ struct Scope {
 
 #[derive(Default)]
 struct Slot {
-    started: Option<u64>,
+    next_at: Option<u64>,
     pending: Option<Arc<AtomicBool>>,
 }
 impl Slot {
+    fn deadline(&self) -> Option<u64> {
+        self.next_at.filter(|_| self.pending.is_none())
+    }
+
     fn start(&mut self, now: u64, ttl: u64) -> Option<Arc<AtomicBool>> {
-        if self.pending.is_some() || self.started.is_some_and(|at| now.saturating_sub(at) < ttl) {
+        if self.pending.is_some() || self.next_at.is_some_and(|at| now < at) {
             return None;
         }
-        self.started = Some(now);
+        self.next_at = Some(now.saturating_add(ttl));
         let token = Arc::new(AtomicBool::new(false));
         self.pending = Some(token.clone());
         Some(token)
@@ -615,7 +625,7 @@ impl Slot {
         if let Some(token) = self.pending.take() {
             token.store(true, Ordering::Relaxed);
         }
-        self.started = None;
+        self.next_at = None;
     }
 }
 
@@ -733,6 +743,15 @@ impl Collector {
                 .expect("current UTC time"),
             metrics,
         }
+    }
+
+    /// Only jobs started for this scope can schedule a wakeup.
+    pub(crate) fn next_refresh(&self) -> Option<u64> {
+        self.repo
+            .deadline()
+            .into_iter()
+            .chain(self.history.deadline())
+            .min()
     }
 
     /// Run returned work off the MCP loop. A slot stays occupied until accept or cancel.

@@ -60,18 +60,10 @@ fn native(status: Status, settings: &Settings) -> Value {
         .collect();
     parts.push(format!("Context {}", context_text(&m, d, None)));
     if d.show_usage {
-        for (name, value) in [
-            ("5h", m.usage_5h_left_pct),
-            ("Weekly", m.usage_week_left_pct),
-        ] {
-            let left = d.usage_value == "remaining";
-            parts.push(format!(
-                "{name} {}",
-                percent(
-                    value.map(|p| if left { p } else { 100 - p }),
-                    if left { "left" } else { "used" }
-                )
-            ));
+        let now = time::OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
+        for window in m.usage_windows(now) {
+            let (value, unit) = window.value(d);
+            parts.push(format!("{} {}", window.name, percent(value, unit)));
         }
     }
     json!({"type":"text","props":{},"children":[parts.join(" · ")]})
@@ -136,13 +128,28 @@ async fn collect(
     let mut jobs = JoinSet::new();
     input.mark_changed();
     loop {
+        for job in collector.take_jobs(millis(start)) {
+            jobs.spawn_blocking(move || job.run());
+        }
+        let deadline = collector.next_refresh();
         let next = tokio::select! {
-            _ = input.changed() => Some(input.borrow_and_update().clone()),
+            changed = input.changed() => {
+                if changed.is_err() {return Ok(());}
+                Some(input.borrow_and_update().clone())
+            },
             Some(result) = jobs.join_next(), if !jobs.is_empty() => {
                 if !collector.accept(result?) {continue;}
                 None
             }
+            _ = async {
+                if let Some(at) = deadline {
+                    sleep_until(start + Duration::from_millis(at)).await;
+                } else {
+                    pending().await
+                }
+            } => continue,
         };
+        let requested = next.is_some();
         let now = millis(start);
         let update = move || {
             let frame = match next {
@@ -159,10 +166,18 @@ async fn collect(
             update()
         };
         collector = updated;
-        output.send_replace(Some(frame));
-        for job in collector.take_jobs(now) {
-            jobs.spawn_blocking(move || job.run());
-        }
+        // A poll with unchanged data must not renew the panel's idle timer.
+        output.send_if_modified(|last| {
+            if !requested
+                && last
+                    .as_ref()
+                    .is_some_and(|old| old.metrics == frame.metrics)
+            {
+                return false;
+            }
+            *last = Some(frame);
+            true
+        });
     }
 }
 
@@ -525,5 +540,71 @@ where
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn idle_collector_refreshes_both_sources_without_republishing_unchanged_data() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let db = rusqlite::Connection::open(home.path().join("state_5.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE threads(id,created_at); INSERT INTO threads VALUES ('a',10)",
+        )
+        .unwrap();
+        let status =
+            serde_json::from_value(json!({"thread":{"id":"a","workspace":{"cwd":repo}}})).unwrap();
+        let (tx, input) = watch::channel(status);
+        let (output, mut frames) = watch::channel(None);
+        let task = tokio::spawn(collect(
+            input,
+            output,
+            Settings::default(),
+            home.path().into(),
+            Instant::now(),
+        ));
+        let matches = |frame: &Option<Snapshot>, files, created| {
+            frame.as_ref().is_some_and(|s| {
+                s.metrics.git.as_ref().and_then(|g| g.untracked) == Some(files)
+                    && s.metrics.history.as_ref().and_then(|h| h.started_at) == Some(created)
+            })
+        };
+        timeout(
+            Duration::from_secs(5),
+            frames.wait_for(|s| matches(s, 0, 10)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        std::fs::write(repo.join("new.rs"), "").unwrap();
+        db.execute_batch("UPDATE threads SET created_at=20")
+            .unwrap();
+        timeout(
+            Duration::from_secs(5),
+            frames.wait_for(|s| matches(s, 1, 20)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            timeout(Duration::from_millis(2200), frames.changed())
+                .await
+                .is_err()
+        );
+        drop(tx);
+        task.await.unwrap().unwrap();
     }
 }

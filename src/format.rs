@@ -9,6 +9,64 @@ pub(crate) fn percent(n: Option<u8>, unit: &str) -> String {
     number(n.map(|n| format!("{n}% {unit}")))
 }
 
+pub(crate) struct UsageWindow {
+    pub name: &'static str,
+    pub seconds: u64,
+    pub reset: Option<u64>,
+    pub used: Option<u8>,
+    used_bps: Option<u16>,
+}
+
+impl Metrics {
+    /// A reset ends the validity of this window's sample, even if Codex is idle.
+    pub(crate) fn usage_windows(&self, now: u64) -> [UsageWindow; 2] {
+        let window = |name, seconds, left: Option<u8>, reset: Option<u64>, used_bps| {
+            let expired = reset.is_some_and(|at| at <= now);
+            UsageWindow {
+                name,
+                seconds,
+                reset: reset.filter(|_| !expired),
+                used: left.filter(|_| !expired).map(|p| 100u8.saturating_sub(p)),
+                used_bps,
+            }
+        };
+        [
+            window(
+                "5h",
+                18_000,
+                self.usage_5h_left_pct,
+                self.usage_5h_reset_at,
+                self.usage_5h_used_bps,
+            ),
+            window(
+                "Weekly",
+                604_800,
+                self.usage_week_left_pct,
+                self.usage_week_reset_at,
+                self.usage_week_used_bps,
+            ),
+        ]
+    }
+}
+
+impl UsageWindow {
+    pub fn value(&self, d: &Display) -> (Option<u8>, &'static str) {
+        if d.usage_value == "percent" {
+            (self.used, "used")
+        } else {
+            (self.used.map(|p| 100 - p), "left")
+        }
+    }
+
+    pub fn pace(&self, elapsed: u64) -> Option<i64> {
+        let consumed = self
+            .used_bps
+            .map_or(f64::from(self.used?), |v| f64::from(v) / 100.);
+        let expected = 100. * elapsed as f64 / self.seconds as f64;
+        Some((consumed - expected).round() as i64)
+    }
+}
+
 pub(crate) fn count(n: u64, unit: &str) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }

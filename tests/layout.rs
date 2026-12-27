@@ -63,8 +63,8 @@ fn rebuild() -> Layout {
 #[test]
 fn height_reserves_space_for_codex_and_separator() {
     assert_eq!(
-        [15, 16, 29, 30, 44, 45, 59, 60].map(|h| height(h, true, None)),
-        [0, 3, 3, 5, 5, 9, 9, 15]
+        [15, 16, 17, 29, 30, 44, 45, 59, 60].map(|h| height(h, true, None)),
+        [0, 3, 4, 4, 7, 7, 11, 11, 15]
     );
     assert_eq!(height(62, false, None), 6);
     assert_eq!(height(62, true, Some(14)), 14);
@@ -122,8 +122,8 @@ fn repeated_readbacks_do_not_postpone_or_reissue_resize() {
     assert!(l.apply(Targets(&v), 110).is_empty());
     assert_eq!(l.deadline(), Some(180));
     assert!(l.apply(Tick, 179).is_empty());
-    assert_eq!(l.apply(Tick, 180), [Resize(1, 9)]);
-    v.panel_height = 9;
+    assert_eq!(l.apply(Tick, 180), [Resize(1, 11)]);
+    v.panel_height = 11;
     assert!(l.apply(Targets(&v), 190).is_empty());
     assert!(l.apply(Tick, 290).is_empty());
     assert_eq!(l.deadline(), None);
@@ -181,7 +181,7 @@ fn detached_collapse_waits_for_client() {
     assert!(l.apply(Targets(&v), 200).is_empty());
     assert!(l.apply(Tick, 400).is_empty());
     v.clients = 1;
-    assert_eq!(l.apply(Targets(&v), 500), [Rebuild(2, 5)]);
+    assert_eq!(l.apply(Targets(&v), 500), [Rebuild(2, 7)]);
 }
 
 #[test]
@@ -280,7 +280,7 @@ fn shrink_and_detach_during_rebuild_must_not_latch_a_timeout() {
     v.height = 45;
     assert!(l.apply(Targets(&v), 1300).is_empty());
     v.clients = 1;
-    assert_eq!(l.apply(Targets(&v), 1400), [Rebuild(3, 9)]);
+    assert_eq!(l.apply(Targets(&v), 1400), [Rebuild(3, 11)]);
 }
 
 #[test]

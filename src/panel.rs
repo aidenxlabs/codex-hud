@@ -1,6 +1,6 @@
 //! Ratatui lower pane. Only a successfully displayed snapshot gets an ACK.
 use crate::{
-    format::{context_text, count, number, percent, tokens},
+    format::{UsageWindow, context_text, count, number, percent, tokens},
     metrics::{Display, Settings},
     wire::{Channel, Control, Decoder, Frame, History, Role, Session, Snapshot},
 };
@@ -192,6 +192,69 @@ fn memory() -> Option<(f64, f64)> {
     None
 }
 
+struct UsageMeter {
+    window: UsageWindow,
+    value: Option<u8>,
+    text: String,
+    color: &'static str,
+}
+
+impl UsageMeter {
+    fn new(window: UsageWindow, d: &Display) -> Self {
+        let (value, unit) = window.value(d);
+        let color = match window.used {
+            Some(90..) => "critical",
+            Some(75..) => "usageWarning",
+            Some(p) if d.usage_caution_threshold.is_some_and(|at| p >= at) => "usageCaution",
+            _ => "usage",
+        };
+        Self {
+            window,
+            value,
+            text: percent(value, unit),
+            color,
+        }
+    }
+
+    fn min_width(&self) -> usize {
+        self.window.name.width() + 1 + self.text.width()
+    }
+
+    fn timing(&self, d: &Display, now: u64, available: usize) -> String {
+        let Some(at) = self.window.reset else {
+            return String::new();
+        };
+        let remaining = at.saturating_sub(now);
+        let elapsed = self.window.seconds.saturating_sub(remaining);
+        let absolute = || clock(at, d, self.window.seconds > 86400);
+        let time = match d.time_format.as_str() {
+            "absolute" => absolute(),
+            "elapsed" | "elapsedAndAbsolute" => duration(elapsed),
+            _ => duration(remaining),
+        };
+        let prefix = if d.show_reset_label { " ↻ " } else { " " };
+        let mut suffix = format!("{prefix}{time}");
+        if suffix.width() > available {
+            return String::new();
+        }
+        if matches!(d.time_format.as_str(), "both" | "elapsedAndAbsolute") {
+            let extra = format!(" ({})", absolute());
+            if suffix.width() + extra.width() <= available {
+                suffix += &extra;
+            }
+        }
+        if d.usage_pace
+            && let Some(pace) = self.window.pace(elapsed)
+        {
+            let extra = format!(" {pace:+}% pace");
+            if suffix.width() + extra.width() <= available {
+                suffix += &extra;
+            }
+        }
+        suffix
+    }
+}
+
 struct Layout<'a> {
     cfg: &'a Settings,
     width: usize,
@@ -246,10 +309,10 @@ impl Layout<'_> {
         ])
     }
 
-    fn meters(&mut self, s: &Snapshot) {
+    fn meters(&mut self, s: &Snapshot, height: usize) {
         let m = &s.metrics;
         let d = &self.cfg.display;
-        let mut context = self.context(s, 10);
+        let mut context = self.context(s);
         if !d.show_usage {
             self.push(context);
             return;
@@ -263,143 +326,70 @@ impl Layout<'_> {
             self.push(context);
             return;
         }
-        let pair = |size: usize, pace: bool| {
-            let mut items = vec![];
-            for (name, left, reset, window, used_bps) in [
-                (
-                    "5h",
-                    m.usage_5h_left_pct,
-                    m.usage_5h_reset_at,
-                    18000u64,
-                    m.usage_5h_used_bps,
-                ),
-                (
-                    "Weekly",
-                    m.usage_week_left_pct,
-                    m.usage_week_reset_at,
-                    604800,
-                    m.usage_week_used_bps,
-                ),
-            ] {
-                let used = left.map(|p| 100u8.saturating_sub(p));
-                let (p, unit) = if d.usage_value == "percent" {
-                    (used, "used")
-                } else {
-                    (left, "left")
-                };
-                let key = match used {
-                    Some(90..) => "critical",
-                    Some(75..) => "usageWarning",
-                    Some(p) if d.usage_caution_threshold.is_some_and(|at| p >= at) => {
-                        "usageCaution"
-                    }
-                    _ => "usage",
-                };
-                let mut value = format!("{name} {}", percent(p, unit));
-                let mut suffix = String::new();
-                if let Some(at) = reset {
-                    let remain = at.saturating_sub(self.now);
-                    let relative = duration(if d.time_format.starts_with("elapsed") {
-                        window.saturating_sub(remain)
-                    } else {
-                        remain
-                    });
-                    let absolute = clock(at, d, window > 86400);
-                    let prefix = if d.show_reset_label { " ↻ " } else { " " };
-                    let time = if d.time_format == "absolute" {
-                        &absolute
-                    } else {
-                        &relative
-                    };
-                    // Drop optional detail as a unit, never halfway through a time.
-                    let available = self.width.saturating_sub(value.width());
-                    if prefix.width() + time.width() <= available {
-                        suffix += prefix;
-                        suffix += time;
-                        if matches!(d.time_format.as_str(), "both" | "elapsedAndAbsolute")
-                            && suffix.width() + absolute.width() + 3 <= available
-                        {
-                            suffix += &format!(" ({absolute})");
-                        }
-                    }
-                    if pace
-                        && d.usage_pace
-                        && let Some(p) = used
-                    {
-                        let consumed = used_bps.map_or(f64::from(p), |v| f64::from(v) / 100.);
-                        let expected = 100. * window.saturating_sub(remain) as f64 / window as f64;
-                        let pace = format!(" {:+}% pace", (consumed - expected).round() as i64);
-                        if suffix.width() + pace.width() <= available {
-                            suffix += &pace;
-                        }
-                    }
-                }
-                let bar = self.bar(p, size, key);
-                let show_bar = size > 0
-                    && p.is_some()
-                    && d.usage_bar_enabled
-                    && value.width() + suffix.width() + bar.width() + 10 <= self.width;
-                if value.width() > self.width {
-                    let short = if name == "Weekly" { "W" } else { name };
-                    value = format!("{short} {}", percent(p, unit));
-                    if value.width() > self.width {
-                        value = percent(p, unit);
-                    }
-                }
-                let mut row = if show_bar {
-                    let mut row =
-                        Line::from(Span::styled(format!("{name} "), style(self.cfg, key)));
-                    row.spans.extend(bar.spans);
-                    row.push_span(Span::styled(
-                        percent(p, unit),
-                        style(self.cfg, key).add_modifier(Modifier::BOLD),
-                    ));
-                    row
-                } else {
-                    Line::from(Span::styled(value, style(self.cfg, key)))
-                };
-                if !suffix.is_empty() {
-                    row.push_span(Span::styled(suffix, style(self.cfg, "label")));
-                }
-                items.push(row);
-            }
-            let week = items.pop().unwrap();
-            let row = items.pop().unwrap();
-            (row, week)
-        };
-        for (bars, pace) in [(10, true), (6, true), (0, true), (0, false)] {
-            let (five, week) = pair(bars, pace);
-            let mut row = Line::from(Span::styled("Usage ", style(self.cfg, "label")));
-            if row.width() + five.width() + 3 + week.width() <= self.width {
-                row.spans.extend(five.spans);
-                row.push_span(Span::styled(" │ ", style(self.cfg, "track")));
-                row.spans.extend(week.spans);
-                // Keep all three meters together when shorter bars are enough.
-                if bars == 10 && context.width() + 3 + row.width() > self.width {
-                    let compact = self.context(s, 6);
-                    let (short, weekly) = pair(6, true);
-                    if compact.width() + 3 + 6 + short.width() + 3 + weekly.width() <= self.width {
-                        context = compact;
-                        continue;
-                    }
-                }
-                self.append(&mut context, " │ ", row);
-                self.push(context);
-                return;
-            }
-        }
-        let (five, week) = pair(10, true);
         self.push(context);
-        for mut item in [five, week] {
-            if item.width() + 6 <= self.width {
-                item.spans
-                    .insert(0, Span::styled("Usage ", style(self.cfg, "label")));
+        let meters = m.usage_windows(self.now).map(|w| UsageMeter::new(w, d));
+        let [five, week] = &meters;
+        // Only short panes share a row. Reserve both values before adding detail.
+        let required = five.min_width() + 3 + week.min_width();
+        if height <= 3 && required <= self.width {
+            let mut row = Row::default();
+            if required + 6 <= self.width {
+                row.push_span(Span::styled("Usage ", style(self.cfg, "label")));
             }
-            self.push(item);
+            let extra = (self.width - required - row.width()) / 2;
+            row.spans
+                .extend(self.usage_row(five, five.min_width() + extra, true).spans);
+            row.push_span(Span::styled(" │ ", style(self.cfg, "track")));
+            row.spans
+                .extend(self.usage_row(week, week.min_width() + extra, true).spans);
+            self.push(row);
+        } else {
+            for meter in &meters {
+                self.push(self.usage_row(meter, self.width, false));
+            }
         }
     }
 
-    fn context(&self, s: &Snapshot, size: usize) -> Row {
+    fn usage_row(&self, meter: &UsageMeter, width: usize, compact: bool) -> Row {
+        let d = &self.cfg.display;
+        let color = style(self.cfg, meter.color);
+        let name = if meter.min_width() <= width {
+            meter.window.name
+        } else if meter.window.name == "Weekly" && meter.text.width() + 2 <= width {
+            "W"
+        } else {
+            ""
+        };
+        let mut label = if name.is_empty() {
+            String::new()
+        } else {
+            format!("{name} ")
+        };
+        let available = width.saturating_sub(label.width() + meter.text.width());
+        let suffix = meter.timing(d, self.now, available);
+        let mut row = Row::default();
+        if d.usage_bar_enabled && meter.value.is_some() {
+            let pad = if compact { label.len() } else { 8 };
+            if let Some(size) = [10, 6]
+                .into_iter()
+                .find(|size| pad + size + 1 + meter.text.width() + suffix.width() <= width)
+            {
+                label = format!("{name:<pad$}");
+                row = self.bar(meter.value, size, meter.color);
+            }
+        }
+        row.spans.insert(0, Span::styled(label, color));
+        row.push_span(Span::styled(
+            meter.text.clone(),
+            color.add_modifier(Modifier::BOLD),
+        ));
+        if !suffix.is_empty() {
+            row.push_span(Span::styled(suffix, style(self.cfg, "label")));
+        }
+        row
+    }
+
+    fn context(&self, s: &Snapshot) -> Row {
         let d = &self.cfg.display;
         let m = &s.metrics;
         let used = m.context_used_pct;
@@ -414,7 +404,7 @@ impl Layout<'_> {
             return Line::from(amount);
         }
         let mut row = Line::from(Span::styled("Context ", style(self.cfg, "label")));
-        let bar = self.bar(used, size, key);
+        let bar = self.bar(used, 10, key);
         if d.show_context_bar && bar.width() + amount.width() + 8 <= self.width {
             row.spans.extend(bar.spans);
         }
@@ -809,7 +799,7 @@ impl Layout<'_> {
         let h = s.metrics.history.as_deref().unwrap_or(&history);
         self.header(s, session, h);
         let header = self.rows.len();
-        self.meters(s);
+        self.meters(s, height);
         // Long paths and file lists must not push the meters off page one.
         if header > 1 && (height < 6 || self.rows.len() > height) {
             self.rows[1..].rotate_left(header - 1);
@@ -990,21 +980,32 @@ struct Panel {
 }
 
 impl Panel {
-    fn ticking(s: &Snapshot, d: &Display) -> bool {
+    fn next_tick(s: &Snapshot, d: &Display) -> Option<Instant> {
         let m = &s.metrics;
+        if d.full_panel
+            && m.history.as_ref().is_some_and(|h| {
+                (d.show_duration && h.started_at.is_some())
+                    || (d.show_last_response_at && h.finished_at.is_some())
+                    || (d.show_speed && h.active_since.is_some())
+            })
+        {
+            return Some(Instant::now() + Duration::from_secs(1));
+        }
+        if !d.show_usage {
+            return None;
+        }
         let now = OffsetDateTime::now_utc().unix_timestamp().max(0) as u64;
-        (d.show_usage
-            && (d.time_format != "absolute" || d.usage_pace)
-            && [m.usage_5h_reset_at, m.usage_week_reset_at]
-                .into_iter()
-                .flatten()
-                .any(|at| at > now))
-            || (d.full_panel
-                && m.history.as_ref().is_some_and(|h| {
-                    (d.show_duration && h.started_at.is_some())
-                        || (d.show_last_response_at && h.finished_at.is_some())
-                        || (d.show_speed && h.active_since.is_some())
-                }))
+        let reset = [m.usage_5h_reset_at, m.usage_week_reset_at]
+            .into_iter()
+            .flatten()
+            .filter(|&at| at > now)
+            .min()?;
+        let delay = if d.time_format == "absolute" && !d.usage_pace {
+            reset - now
+        } else {
+            1
+        };
+        Instant::now().checked_add(Duration::from_secs(delay))
     }
 
     fn redraw<B: Backend>(
@@ -1026,9 +1027,8 @@ impl Panel {
                 .update(terminal, area, Vec::new())
                 .map_err(|_| io::Error::other("panel draw failed"));
         };
+        self.tick_at = Self::next_tick(s, &cfg.display);
         let mut all = paginate(s, (area.width, area.height), cfg, self.idle_at.is_none());
-        self.tick_at =
-            Self::ticking(s, &cfg.display).then(|| Instant::now() + Duration::from_secs(1));
         self.page = self.page.min(all.len() - 1);
         if next {
             self.page = (self.page + 1) % all.len();

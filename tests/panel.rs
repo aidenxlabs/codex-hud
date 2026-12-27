@@ -141,7 +141,9 @@ fn priorities_colors_units_and_display_settings() {
     let first = &first[0];
     assert!(first[0].to_string().starts_with("[测👩‍💻e\u{301} ◑ high]"));
     assert!(first[1].to_string().starts_with("Context "));
-    assert!(first[1].to_string().contains(" │ Usage "));
+    assert!(!first[1].to_string().contains("Usage"));
+    assert!(first[2].to_string().contains("5h"));
+    assert!(first[2].to_string().contains("Weekly"));
     assert!(
         first[1]
             .spans
@@ -171,7 +173,8 @@ fn priorities_colors_units_and_display_settings() {
     assert!(!text.contains("private"));
     assert!(!text.contains("Thread "));
     s.metrics.usage_week_left_pct = None;
-    s.metrics.usage_5h_reset_at = Some(1797656415);
+    s.metrics.usage_5h_reset_at =
+        Some(time::OffsetDateTime::now_utc().unix_timestamp() as u64 + 1800);
     let d = &mut cfg.display;
     d.usage_value = "percent".into();
     d.context_value = "remaining".into();
@@ -329,7 +332,27 @@ async fn reset_countdown_updates_without_new_frames() {
     };
     let (result, _) = tokio::join!(run, drive);
     result.unwrap();
-    assert!(screen(&term).contains("↻ 00s"), "{}", screen(&term));
+    let text = screen(&term);
+    assert!(text.contains("5h —") && text.contains("81% left"), "{text}");
+    for stale in ["↻", "0% left", "pace"] {
+        assert!(!text.contains(stale), "{text}");
+    }
+}
+
+#[test]
+fn reset_only_and_expired_windows_are_independent() {
+    let mut s = sample();
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
+    s.metrics.usage_5h_left_pct = None;
+    s.metrics.usage_5h_reset_at = Some(now + 3600);
+    s.metrics.usage_week_reset_at = Some(now);
+    let text = lines(&s, (140, 10), &Settings::default()).join("\n");
+    assert!(
+        text.contains("5h — ↻") && text.contains("Weekly —"),
+        "{text}"
+    );
+    assert!(!text.contains("81%") && !text.contains("pace"), "{text}");
+    assert_eq!(text.matches('↻').count(), 1);
 }
 
 #[test]
@@ -612,9 +635,10 @@ fn narrow_metrics_keep_units_and_git_wrap_consumes_the_whole_cluster() {
 #[test]
 fn short_pane_puts_context_before_low_priority_detail() {
     let mut s = sample();
-    s.metrics.usage_week_reset_at = Some(1797656415);
-    s.metrics.usage_5h_reset_at = Some(1797656415);
-    for height in [3, 5] {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp() as u64;
+    s.metrics.usage_week_reset_at = Some(now + 86400);
+    s.metrics.usage_5h_reset_at = Some(now + 3600);
+    for height in [3, 4, 5, 7] {
         let p = pages(&s, (80, height), &Settings::default());
         let text = p[0]
             .iter()
@@ -624,7 +648,10 @@ fn short_pane_puts_context_before_low_priority_detail() {
         for key in ["◑ high]", "5h", "Weekly", "Context"] {
             assert!(text.contains(key), "{text}");
         }
-        if height == 5 {
+        if height >= 5 {
+            assert!(text.contains("/目录/"), "{text}");
+        }
+        if height == 7 {
             for key in ["/目录/", "Cache hit"] {
                 assert!(text.contains(key), "{text}");
             }
@@ -890,29 +917,23 @@ async fn panel_stays_blank_on_resize_and_late_registration_until_first_snapshot(
 }
 
 #[test]
-fn compact_meters_share_a_row_and_keep_empty_tracks_neutral() {
+fn meters_get_separate_aligned_rows_and_keep_empty_tracks_neutral() {
     let mut cfg = Settings::default();
     cfg.colors.insert("track".into(), "#536478".into());
-    for (width, size) in [(84, 6), (120, 10)] {
+    for width in [84, 120, 204] {
         let output = pages(&sample(), (width, 40), &cfg);
-        let row = output
+        let rows = &output[0];
+        let i = rows
             .iter()
-            .flatten()
-            .find(|row| row.to_string().starts_with("Context "))
+            .position(|row| row.to_string().starts_with("Context "))
             .unwrap();
-        let text = row.to_string();
-        assert!(
-            text.contains(&format!("5h {} 0% left", "░".repeat(size))),
-            "{text}"
-        );
-        assert!(
-            text.contains("Weekly") && text.contains("81% left"),
-            "{text}"
-        );
-        let track = row
+        assert!(rows[i].to_string().starts_with("Context ░░░░░░░░░░ "));
+        assert_eq!(rows[i + 1].to_string(), "5h      ░░░░░░░░░░ 0% left");
+        assert_eq!(rows[i + 2].to_string(), "Weekly  ████████░░ 81% left");
+        let track = rows[i + 1]
             .spans
             .iter()
-            .find(|span| span.content == "░".repeat(size))
+            .find(|span| span.content == "░".repeat(10))
             .unwrap();
         assert_eq!(track.style.fg, Some(Color::Rgb(83, 100, 120)));
     }

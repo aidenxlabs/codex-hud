@@ -11,7 +11,9 @@ Here are a few sample rows from a wide terminal.
 ```text
 [GPT-Demo ◔ medium] /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer" │ Codex v0.179.0 │ ⏱ 6m 14s │ out: 47.8 tok/s
 ~metrics.rs(+31 -40) ~panel.rs(+2 -3)
-Context ██░░░░░░░░ 15% (45k/300k) │ Usage 5h ░░░░░░░░░░ 0% left │ Weekly ████████░░ 81% left
+Context ██░░░░░░░░ 15% (45k/300k)
+5h      ░░░░░░░░░░ 0% left ↻ 1h 00m +20% pace
+Weekly  ████████░░ 81% left ↻ 5d 06h -6% pace
 Cache hit 96.7% │ Approx RAM ████░░░░░░ 9.1 GB / 24 GB (38%) │ Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)
 4 MCP calls │ ○ idle │ perm: on-request │ sandbox: workspace-write │ 2 turns
 Started: 2026-12-21 21:27 │ Last 09s ago
@@ -19,9 +21,9 @@ Started: 2026-12-21 21:27 │ Last 09s ago
 ✓ run_command ×7 │ ✗ run_command ×2 │ ✓ edit_file ×4 │ Skills (2): review, verify │ MCPs (1): codegraph
 ```
 
-By default, **Usage shows quota remaining and Context shows tokens used**. The five-hour and weekly quotas appear separately. A `↻` marks the next reset. A dash (`—`) means the value is unavailable.
+By default, **5h and Weekly show quota remaining and Context shows tokens used**. Each meter has its own row. In panes under four rows tall, the quotas share a row if they fit. A `↻` marks the next reset. After a reset, the expired quota and pace disappear until Codex reports fresh data. A dash (`—`) means the value is unavailable.
 
-During normal updates, the HUD writes only changed characters and styles on the visible page. An unchanged page produces no terminal output. While Git refreshes in the background, the previous result stays visible for the same thread and working directory.
+While visible, the HUD checks Git every three seconds and enabled history metrics every two seconds, even when Codex is idle. The previous Git result stays visible during a refresh for the same thread and working directory. The HUD writes only changed characters and styles on the visible page. An unchanged page produces no terminal output.
 
 ## Install
 
@@ -124,7 +126,7 @@ Save this example to `$CODEX_HUD_CONFIG` or merge the fields you want into your 
 
 | Option | Effect |
 | --- | --- |
-| `panel.height` | Request a height in rows, capped at terminal rows minus 13. Omit for automatic sizing. Terminals with 16–29, 30–44, 45–59 and 60+ rows default to 3, 5, 9 and 15 HUD rows respectively. When optional rows are missing, the rows below move up to fill the gap |
+| `panel.height` | Request a height in rows, capped at terminal rows minus 13. Omit for automatic sizing. Terminals with 16, 17–29, 30–44, 45–59 and 60+ rows default to 3, 4, 7, 11 and 15 HUD rows respectively. When optional rows are missing, the rows below move up to fill the gap |
 | `display.nativeStatusline` | Set to `off` to hide the one-line HUD under the prompt from startup, even if the tmux panel disconnects. The panel and Codex shortcut hints stay enabled. The default `auto` shows the line until the panel confirms delivery |
 | `display.fullPanel` | On by default. Turning it off hides time, turn, tool and task details, skips history database queries and caps automatic height at 6 rows |
 | `pathLevels` | Set to 1, 2 or 3 to keep that many trailing path components |
@@ -141,7 +143,7 @@ With `display.nativeStatusline` set to `off`, a helper process relays Codex stdo
 
 The [extended example](local.example.json) enables options such as workspace headlines and worktree names that are off by default.
 
-The default palette targets dark terminals. Bars shrink from 10 cells to 6 when that keeps context and both quotas on one line. Add `"colors": {"track": "#566980"}` at the top level of your configuration to adjust empty bars and dividers.
+The default palette targets dark terminals. On narrow screens, quota bars shrink from 10 cells to 6 or disappear to keep the values readable. Custom `colors.barFilled` and `colors.barEmpty` characters must each occupy one terminal cell, otherwise the default glyphs are used. Add `"colors": {"track": "#566980"}` at the top level of your configuration to adjust empty bars and dividers.
 
 ## Metrics and privacy
 

@@ -11,7 +11,9 @@ Codex HUD 是用 Rust 编写的 Codex CLI 启动器。它创建独立的 tmux �
 ```text
 [GPT-Demo ◔ medium] /workspace/demo git:(main* ↑1 [+33 -43]) │ "Refine the footer" │ Codex v0.179.0 │ ⏱ 6m 14s │ out: 47.8 tok/s
 ~metrics.rs(+31 -40) ~panel.rs(+2 -3)
-Context ██░░░░░░░░ 15% (45k/300k) │ Usage 5h ░░░░░░░░░░ 0% left │ Weekly ████████░░ 81% left
+Context ██░░░░░░░░ 15% (45k/300k)
+5h      ░░░░░░░░░░ 0% left ↻ 1h 00m +20% pace
+Weekly  ████████░░ 81% left ↻ 5d 06h -6% pace
 Cache hit 96.7% │ Approx RAM ████░░░░░░ 9.1 GB / 24 GB (38%) │ Cost ~$0.86 │ Tokens 1.3M (in: 43k, cache: 1.3M, out: 10k)
 4 MCP calls │ ○ idle │ perm: on-request │ sandbox: workspace-write │ 2 turns
 Started: 2026-12-21 21:27 │ Last 09s ago
@@ -19,9 +21,9 @@ Started: 2026-12-21 21:27 │ Last 09s ago
 ✓ run_command ×7 │ ✗ run_command ×2 │ ✓ edit_file ×4 │ Skills (2): review, verify │ MCPs (1): codegraph
 ```
 
-默认情况下，**Usage 显示剩余额度，Context 显示已用上下文**。5 小时额度与周额度分别显示。重置时间前会出现 `↻`，缺失的数据用 `—` 表示。
+默认情况下，**5h 和 Weekly 显示剩余额度，Context 显示已用上下文**。三项各占一行。底栏不足 4 行时，若宽度允许，两项额度会并排显示。重置时间前会出现 `↻`。重置后，该周期的旧额度和 pace 会隐藏，直到收到新数据。缺失的数值用 `—` 表示。
 
-日常更新只写入当前页上有变化的字符和样式。画面不变时，HUD 不向终端写入内容。同一线程、同一目录下，后台查询 Git 时会保留上一次的结果，直到查询结束。
+面板可见时，即使 Codex 空闲，HUD 也会每 3 秒检查 Git，每 2 秒检查已启用的历史统计。同一线程、同一目录下，后台查询 Git 时会保留上一次的结果，直到查询结束。日常更新只写入当前页上有变化的字符和样式。画面不变时，HUD 不向终端写入内容。
 
 ## 安装
 
@@ -124,7 +126,7 @@ mkdir -p "$HOME/.config/codex-hud"
 
 | 选项 | 效果 |
 | --- | --- |
-| `panel.height` | 指定底栏行数，最多为终端行数减 13。省略时自动调整。终端为 16–29、30–44、45–59、60 行及以上时，默认分别显示 3、5、9、15 行。缺少可选信息时，下方内容自动上移补位 |
+| `panel.height` | 指定底栏行数，最多为终端行数减 13。省略时自动调整。终端为 16、17–29、30–44、45–59、60 行及以上时，默认分别显示 3、4、7、11、15 行。缺少可选信息时，下方内容自动上移补位 |
 | `display.nativeStatusline` | 设为 `off` 时，从启动起始终隐藏输入框下方的单行摘要，面板断开时也不会恢复。底部多行 HUD 和 Codex 快捷键提示不受影响。默认值 `auto` 在面板确认显示前保留单行摘要 |
 | `display.fullPanel` | 默认开启。关闭后省略时间、轮次、工具和任务详情，跳过历史数据库查询，自动高度最多 6 行 |
 | `pathLevels` | 设为 1 到 3 时只显示路径末尾相应层数 |
@@ -141,7 +143,7 @@ mkdir -p "$HOME/.config/codex-hud"
 
 [扩展示例](local.example.json)开启了工作区标题和工作树名称，这两项默认关闭。
 
-默认配色针对深色终端。进度条在空间合适时会从 10 格缩至 6 格，让上下文和两项额度保持在同一行。可在配置文件顶层添加 `"colors": {"track": "#566980"}`，调整空槽和分隔线的颜色。
+默认配色针对深色终端。宽度不足时，额度进度条会从 10 格缩至 6 格，或只显示数值。自定义的 `colors.barFilled` 和 `colors.barEmpty` 字符必须各占一个终端列，否则沿用默认字符。可在配置文件顶层添加 `"colors": {"track": "#566980"}`，调整空槽和分隔线的颜色。
 
 ## 指标与隐私
 

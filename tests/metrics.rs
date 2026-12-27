@@ -93,6 +93,27 @@ fn metrics_survive_partial_data() {
 }
 
 #[test]
+fn reset_times_survive_missing_or_invalid_percentages() {
+    let home = tempdir().unwrap();
+    let mut collector = Collector::new(Settings::default(), home.path().into());
+    let status = serde_json::from_value(json!({"account":{"rate_limits":[{
+        "primary_limit":{"window_minutes":300,"resets_at":123},
+        "secondary_limit":{"window_minutes":10080,"used_percent":-1,"resets_at":456}
+    }]}}))
+    .unwrap();
+    let m = collector.update(status, 0).metrics;
+    assert_eq!(
+        (m.usage_5h_left_pct, m.usage_5h_reset_at),
+        (None, Some(123))
+    );
+    assert_eq!(
+        (m.usage_week_left_pct, m.usage_week_reset_at),
+        (None, Some(456))
+    );
+    assert!(m.usage_week_used_bps.is_none());
+}
+
+#[test]
 fn weekly_only_and_valid_cache_without_cost() {
     let home = tempdir().unwrap();
     let mut collector = Collector::new(Settings::default(), home.path().into());
@@ -514,6 +535,20 @@ fn missing_history_is_unknown_while_known_empty_counts_are_zero() {
         assert_eq!(h.agents, count);
         assert_eq!(h.turns, count.map(|_| 1));
     }
+}
+
+#[test]
+fn bars_require_one_terminal_cell() {
+    let home = tempdir().unwrap();
+    let path = home.path().join("local.json");
+    fs::write(
+        &path,
+        r#"{"colors":{"barFilled":"🟩","barEmpty":"\u0301"}}"#,
+    )
+    .unwrap();
+    let cfg = Settings::load(&path).unwrap();
+    assert_eq!(cfg.colors["barFilled"], "█");
+    assert_eq!(cfg.colors["barEmpty"], "░");
 }
 
 #[test]
