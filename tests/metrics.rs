@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use codex_hud::{
     codex::Status,
-    metrics::{Collector, Settings, sanitize},
+    metrics::{Collector, Settings, WorktreeMode, sanitize},
     wire::{Decoder, Frame, Git},
 };
 use rusqlite::Connection;
@@ -22,6 +22,19 @@ fn panel_frame_accepts_only_named_safe_metrics() {
           "history":{"turns":2},"git":{"branch":"main"},"usage_week_reset_at":10}});
     let parse = |v: &serde_json::Value| Decoder::default().push(format!("{v}\n").as_bytes());
     assert!(parse(&data).is_ok());
+    data["metrics"]["git"]["worktrees"] = json!([{"name":"demo","branch":"feat","current":true}]);
+    assert!(parse(&data).is_ok());
+    for key in ["name", "branch"] {
+        data["metrics"]["git"]["worktrees"][0][key] = json!("bad\u{1b}[31m");
+        assert!(parse(&data).is_err());
+        data["metrics"]["git"]["worktrees"][0][key] = json!("demo");
+    }
+    for (n, current) in [(2, true), (6, false)] {
+        data["metrics"]["git"]["worktrees"] =
+            json!(vec![json!({"name":"demo","current":current}); n]);
+        assert!(parse(&data).is_err());
+    }
+    data["metrics"]["git"] = json!({"branch":"main"});
     for bad in [
         json!({"model":"bad\u{1b}[31m"}),
         json!({"model":"bad\u{202e}text"}),
@@ -374,6 +387,84 @@ fn collect_git(dir: &Path) -> Git {
 }
 
 #[test]
+fn worktree_line_tracks_the_checkout_from_a_subdirectory() {
+    let home = tempdir().unwrap();
+    let repo = home.path().join("demo");
+    let linked = home.path().join("other/demo");
+    fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| run_git(&repo, args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "--allow-empty", "-qm", "base"]);
+    let read = |dir: &Path| serde_json::to_value(collect_git(dir)).unwrap();
+    assert!(read(&repo).get("worktrees").is_none());
+
+    git(&["worktree", "add", "-q", "-b", "feat/ui", "../other/demo"]);
+    fs::create_dir(linked.join("src")).unwrap();
+    let alias = home.path().join("alias");
+    std::os::unix::fs::symlink(linked.join("src"), &alias).unwrap();
+    let main = read(&repo);
+    assert_eq!(main["worktrees"][0]["current"], true);
+    let other = read(&alias);
+    assert_eq!(
+        other["worktrees"],
+        json!([
+            {"name":"demo", "branch":"main", "current":false},
+            {"name":"demo", "branch":"feat/ui", "current":true}
+        ])
+    );
+    assert!(!other.to_string().contains("other/"));
+
+    git(&["worktree", "add", "-q", "--detach", "../fix old"]);
+    let detached = home.path().join("fix old");
+    let checkout = read(&detached);
+    let current = checkout["worktrees"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["current"] == true)
+        .unwrap();
+    assert_eq!(current["name"], "fix old");
+    assert_eq!(current["branch"].as_str().unwrap().len(), 7);
+    fs::rename(&detached, home.path().join("moved")).unwrap();
+    assert_eq!(read(&repo)["worktrees"], main["worktrees"]);
+}
+
+#[test]
+fn worktree_probe_only_runs_in_line_mode_and_cannot_erase_status_or_diff() {
+    let home = tempdir().unwrap();
+    let dir = home.path();
+    let git = dir.join("git");
+    fs::write(
+        &git,
+        r#"#!/bin/sh
+case " $* " in
+  *" status "*) printf '# branch.head main\0' ; printf '1 M. changed\0' ;;
+  *" diff "*) printf '3\t2\tfile.rs\0' ;;
+  *" worktree list "*) touch queried; exec /bin/sleep 5 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
+    for mode in [WorktreeMode::Inline, WorktreeMode::Off, WorktreeMode::Line] {
+        let mut cfg = Settings::default();
+        cfg.display.full_panel = false;
+        cfg.git_status.show_worktree = mode;
+        let mut c = Collector::new(cfg, dir.into()).with_git(git.clone());
+        c.update(state("A", dir), 0);
+        let job = c.take_jobs(0).pop().unwrap();
+        let start = Instant::now();
+        assert!(c.accept(job.run()));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert_eq!(dir.join("queried").exists(), mode == WorktreeMode::Line);
+        let result = c.latest().unwrap().metrics.git.unwrap();
+        assert_eq!(result.branch.as_deref(), Some("main"));
+        assert_eq!((result.insertions, result.deletions), (Some(3), Some(2)));
+        assert!(result.worktrees.is_empty());
+    }
+}
+
+#[test]
 fn local_status_preferences_cannot_hide_untracked_changes() {
     let dir = tempdir().unwrap();
     run_git(dir.path(), &["init", "-q"]);
@@ -558,7 +649,7 @@ fn preserves_extended_palette_and_git_settings() {
     fs::write(&path, r##"{"colors":{"git":11,"usageCaution":"#ff2299","custom":"dim","barFilled":"=","barEmpty":"-"},
         "gitStatus":{"showWorktree":true,"protectedBranches":[" main ","main","release"],"pushWarningThreshold":3,"pushCriticalThreshold":7}}"##).unwrap();
     let settings = Settings::load(&path).unwrap();
-    assert!(settings.git_status.show_worktree);
+    assert_eq!(settings.git_status.show_worktree, WorktreeMode::Inline);
     assert_eq!(settings.git_status.protected_branches, ["main", "release"]);
     assert_eq!(settings.git_status.push_warning_threshold, 3);
     assert_eq!(settings.git_status.push_critical_threshold, 7);

@@ -125,7 +125,7 @@ Save this example to `$CODEX_HUD_CONFIG` or merge the fields you want into your 
     "timeFormat": "both",
     "showSessionName": false
   },
-  "gitStatus": { "showFileStats": true }
+  "gitStatus": { "showFileStats": true, "showWorktree": "line" }
 }
 ```
 
@@ -143,6 +143,7 @@ Save this example to `$CODEX_HUD_CONFIG` or merge the fields you want into your 
 | `display.contextValue` | Choose `both` (default), `percent`, `tokens` or `remaining` |
 | `display.timeFormat` | `relative` (default) shows a countdown, `absolute` shows the reset time and `both` shows both |
 | `gitStatus.enabled`, `gitStatus.showFileStats` | Control Git queries and the line counts and filenames respectively. Both default to on |
+| `gitStatus.showWorktree` | `"line"` (default) lists multiple worktrees on one row. `true` appends the current worktree name supplied by Codex to the Git branch. `false` hides both forms |
 | `display.trackCost` | Off by default. Saves thread IDs, cumulative USD charges and daily increments in `hud-cost.sqlite` under Codex home to display Today and Week |
 | `display.showConfig` | On by default. Counts AGENTS.md files along the project path and in Codex home (overrides take precedence), user hooks.json entries and enabled user config.toml MCPs. Also shows configured personality. Effective runtime settings may differ |
 
@@ -152,11 +153,19 @@ Last turn reads up to 256 KiB from each end of the last completed turn in local 
 
 With `display.nativeStatusline` set to `off`, a helper process relays Codex stdout through a private pseudo-terminal for the session. For the first 15 seconds it hides the `Initializing status line…` footer drawn by Codex CLI 0.179.0. Keyboard input still goes directly to Codex. If the extra terminal cannot be allocated or Codex changes its drawing format, the startup message may appear.
 
-The [extended example](local.example.json) enables options such as workspace headlines and worktree names that are off by default.
+The [extended example](local.example.json) enables workspace headlines and uses the default worktree row.
 
 The default palette targets dark terminals. On narrow screens, quota bars shrink from 10 cells to 6 or disappear to keep the values readable. Custom `colors.barFilled` and `colors.barEmpty` characters must each occupy one terminal cell, otherwise the default glyphs are used. Add `"colors": {"track": "#566980"}` at the top level of your configuration to adjust empty bars and dividers.
 
 ## Metrics and privacy
+
+With multiple Git worktrees, the panel marks the current checkout with `⎇` and shows up to five entries. On narrow screens the current checkout takes priority. An omitted count appears when space permits.
+
+```text
+Worktrees: demo (main) │ ⎇ hud-demo (worktree-hud-demo)
+```
+
+The row includes directory names and branches or short detached commit IDs. It omits parent paths and lock messages. A single checkout or a failed worktree query leaves the row hidden.
 
 - **Git** refreshes at most once every three seconds. `*` marks local changes, including untracked files. ↑ and ↓ count commits ahead of and behind the upstream branch. `[+33 -43]` means 33 lines added and 43 deleted in tracked files across the repository compared with `HEAD`, combining staged and unstaged changes. Before the first commit, only staged changes count. Untracked files, binary files and renames with unchanged content contribute no lines. The file row shows up to six basenames with their line counts.
 - **Usage** shows `pace` as the percentage of quota used minus the percentage of the quota window elapsed. A positive value means you're using quota faster than an even pace.

@@ -3,7 +3,7 @@
     "protectedBranches": ["main", "master"],
     "pushWarningThreshold": 3,
     "pushCriticalThreshold": 10,
-    "showWorktree": true
+    "showWorktree": "line"
   },
   "display": {
     "fullPanel": true,

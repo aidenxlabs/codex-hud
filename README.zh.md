@@ -125,7 +125,7 @@ mkdir -p "$HOME/.config/codex-hud"
     "timeFormat": "both",
     "showSessionName": false
   },
-  "gitStatus": { "showFileStats": true }
+  "gitStatus": { "showFileStats": true, "showWorktree": "line" }
 }
 ```
 
@@ -143,6 +143,7 @@ mkdir -p "$HOME/.config/codex-hud"
 | `display.contextValue` | 支持 `both`（默认）、`percent`、`tokens`、`remaining` |
 | `display.timeFormat` | `relative`（默认）显示重置倒计时，`absolute` 显示重置时间，`both` 同时显示两者 |
 | `gitStatus.enabled`、`gitStatus.showFileStats` | 分别控制 Git 查询和增删行数及文件名，默认均开启 |
+| `gitStatus.showWorktree` | 默认值 `"line"` 在有多个工作树时单独列出一行。`true` 在分支后附加 Codex 提供的当前工作树名称，`false` 关闭这两种显示 |
 | `display.trackCost` | 默认关闭。开启后在 Codex 主目录的 `hud-cost.sqlite` 保存线程 ID、累计美元费用和每日增量，显示 Today 和 Week |
 | `display.showConfig` | 默认开启。统计用户目录和项目路径上的 AGENTS.md（同目录优先 override）、用户 hooks.json 中的钩子，以及用户 config.toml 中未禁用的 MCP 和 personality。仅反映配置文件，实际加载情况可能不同 |
 
@@ -152,11 +153,19 @@ Last turn 根据最近已完成轮次的本地 JSONL 记录计算，最多各读
 
 `display.nativeStatusline` 设为 `off` 时，辅助进程通过独立的伪终端转发本次会话的 Codex 标准输出，前 15 秒会隐藏 Codex CLI 0.179.0 在快捷键上方绘制的 `Initializing status line…`。键盘输入仍直接交给 Codex。如果无法分配伪终端，或新版 Codex 改变绘制格式，启动提示可能再次出现。
 
-[扩展示例](local.example.json)开启了工作区标题和工作树名称，这两项默认关闭。
+[扩展示例](local.example.json)开启了工作区标题，并使用默认的工作树列表。
 
 默认配色针对深色终端。宽度不足时，额度进度条会从 10 格缩至 6 格，或只显示数值。自定义的 `colors.barFilled` 和 `colors.barEmpty` 字符必须各占一个终端列，否则沿用默认字符。可在配置文件顶层添加 `"colors": {"track": "#566980"}`，调整空槽和分隔线的颜色。
 
 ## 指标与隐私
+
+当仓库有多个工作树时，面板用 `⎇` 标记当前项，一行最多显示 5 项。窄屏优先保留当前项，空间允许时用 `+N more` 标出省略数量。
+
+```text
+Worktrees: demo (main) │ ⎇ hud-demo (worktree-hud-demo)
+```
+
+这一行只显示目录末级名称、分支或分离 HEAD 的短提交号，省略父路径和锁定原因。只有一个工作树或查询失败时自动隐藏。详见[工作树展示设计](docs/worktrees.md)。
 
 - **Git** 每 3 秒最多刷新一次。`*` 表示有本地变化，包括未跟踪文件。↑ 和 ↓ 分别表示相对上游领先和落后的提交数。`[+33 -43]` 表示整个仓库的已跟踪文件相对 `HEAD` 新增 33 行、删除 43 行，包含暂存和未暂存的变化。首次提交前只统计暂存内容。未跟踪文件、二进制文件和内容不变的重命名不计入行数。文件明细最多列出 6 个文件的名称和增删行数。
 - **Usage** 中的 `pace` 是已用额度百分比减去当前额度周期已过的时间百分比。正值表示消耗快于均匀使用的进度。

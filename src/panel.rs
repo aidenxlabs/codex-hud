@@ -1,7 +1,7 @@
 //! Ratatui lower pane. Only a successfully displayed snapshot gets an ACK.
 use crate::{
     format::{UsageWindow, context_text, count, number, percent, tokens},
-    metrics::{Display, Settings},
+    metrics::{Display, Settings, WorktreeMode},
     wire::{Channel, Control, Decoder, Frame, History, Role, Session, Snapshot},
 };
 use crossterm::{
@@ -478,7 +478,7 @@ impl Layout<'_> {
             ));
         }
         row.push_span(Span::styled(")", style(cfg, "git")));
-        if opts.show_worktree
+        if opts.show_worktree == WorktreeMode::Inline
             && let Some(name) = s.metrics.session.as_ref().and_then(|s| s.worktree.as_ref())
         {
             row.push_span(Span::styled(format!(" ⎇ {name}"), style(cfg, "git")));
@@ -587,6 +587,82 @@ impl Layout<'_> {
             self.push(line);
         }
     }
+    fn worktrees(&mut self, s: &Snapshot) {
+        const SEPARATOR: &str = " │ ";
+        // Leave space for the marker, a wide glyph and an ellipsis.
+        const MIN_ITEM: usize = 5;
+        let cfg = self.cfg;
+        let Some(git) = s.metrics.git.as_deref() else {
+            return;
+        };
+        if !cfg.git_status.enabled
+            || cfg.git_status.show_worktree != WorktreeMode::Line
+            || git.worktrees.len() < 2
+        {
+            return;
+        }
+        let dim = style(cfg, "track");
+        let mut items: Vec<_> = git
+            .worktrees
+            .iter()
+            .map(|tree| {
+                let (name, branch_style) = if tree.current {
+                    (
+                        Span::styled(format!("⎇ {}", tree.name), style(cfg, "git")),
+                        style(cfg, "gitBranch"),
+                    )
+                } else {
+                    (Span::styled(tree.name.clone(), dim), dim)
+                };
+                let mut item = Line::from(name);
+                if let Some(branch) = &tree.branch {
+                    item.push_span(Span::styled(format!(" ({branch})"), branch_style));
+                }
+                (tree.current, item)
+            })
+            .collect();
+
+        // Drop whole siblings before clipping the active checkout. Keep this to one row.
+        let mut more = git.more_worktrees;
+        let mut row = Line::from(Span::styled("Worktrees: ", style(cfg, "label")));
+        let mut suffix = String::new();
+        loop {
+            if more > 0 {
+                suffix = format!("{SEPARATOR}+{more} more");
+            }
+            let width = items.iter().map(|(_, item)| item.width()).sum::<usize>()
+                + (items.len() - 1) * SEPARATOR.width();
+            if row.width() + width + suffix.width() <= self.width {
+                break;
+            }
+            if items.len() == 1 {
+                if self.width < row.width() + MIN_ITEM {
+                    row = Row::default();
+                }
+                let available = self.width.saturating_sub(row.width());
+                if available < suffix.width() + MIN_ITEM {
+                    suffix.clear();
+                }
+                clip(&mut items[0].1, available - suffix.width());
+                break;
+            }
+            let index = items
+                .iter()
+                .rposition(|(current, _)| !current)
+                .unwrap_or(items.len() - 1);
+            items.remove(index);
+            more = more.saturating_add(1);
+        }
+        for (i, (_, item)) in items.into_iter().enumerate() {
+            if i != 0 {
+                row.push_span(Span::styled(SEPARATOR, dim));
+            }
+            row.spans.extend(item.spans);
+        }
+        row.push_span(Span::styled(suffix, dim));
+        self.push(row);
+    }
+
     fn files(&mut self, s: &Snapshot) {
         let cfg = self.cfg;
         if cfg.git_status.enabled
@@ -909,6 +985,7 @@ impl Layout<'_> {
         let history = History::default();
         let h = s.metrics.history.as_deref().unwrap_or(&history);
         self.header(s, session, h);
+        self.worktrees(s);
         let header = self.rows.len();
         self.meters(s);
         // Long paths and file lists must not push the meters off page one.

@@ -1,9 +1,9 @@
 use codex_hud::{
-    metrics::{Collector, Settings},
+    metrics::{Collector, Settings, WorktreeMode},
     panel::{pages, run_panel_io},
     wire::{
         Control, Decoder, FileChange, Frame, Git, History, Key, Metrics, Session, Snapshot,
-        ToolResult,
+        ToolResult, Worktree,
     },
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -134,9 +134,20 @@ fn labels_never_cut_a_zwj_sequence() {
 #[test]
 fn worktree_label_is_opt_in_and_sanitized() {
     let home = tempfile::tempdir().unwrap();
-    let mut cfg = Settings::default();
-    for enabled in [true, false] {
-        cfg.git_status.show_worktree = enabled;
+    let path = home.path().join("local.json");
+    for (value, mode) in [
+        (serde_json::json!(true), WorktreeMode::Inline),
+        (serde_json::json!(false), WorktreeMode::Off),
+        (serde_json::json!("line"), WorktreeMode::Line),
+    ] {
+        let config = serde_json::json!({"gitStatus":{"showWorktree":value}});
+        std::fs::write(&path, config.to_string()).unwrap();
+        let cfg = Settings::load(&path).unwrap();
+        let frozen = serde_json::to_value(cfg).unwrap();
+        assert_eq!(frozen["git_status"]["show_worktree"], value);
+        let cfg: Settings = serde_json::from_value(frozen).unwrap();
+        assert_eq!(cfg.git_status.show_worktree, mode);
+        let enabled = mode == WorktreeMode::Inline;
         let mut collector = Collector::new(cfg.clone(), home.path().into());
         let status=serde_json::from_value(serde_json::json!({"thread":{"workspace":{"git_worktree":"/private/root/feature\u{1b}[31m-A"}}})).unwrap();
         let mut s = collector.update(status, 0);
@@ -148,6 +159,78 @@ fn worktree_label_is_opt_in_and_sanitized() {
         let text = lines(&s, (204, 10), &cfg).join("\n");
         assert_eq!(text.contains("⎇ feature-A"), enabled);
     }
+}
+
+#[test]
+fn worktree_row_highlights_the_current_checkout_and_protects_meters() {
+    let mut cfg = Settings::default();
+    let mut s = sample();
+    s.metrics.session.as_mut().unwrap().project = Some("/repo".into());
+    s.metrics.history = Some(Box::new(History {
+        cli_version: Some("0.179.0".into()),
+        ..Default::default()
+    }));
+    s.metrics.git = Some(Box::new(Git {
+        branch: Some("feature/ui".into()),
+        worktrees: vec![
+            Worktree {
+                name: "repo".into(),
+                branch: Some("main".into()),
+                current: false,
+            },
+            Worktree {
+                name: "界面".into(),
+                branch: Some("feature/ui".into()),
+                current: true,
+            },
+        ],
+        ..Default::default()
+    }));
+    let rendered = pages(&s, (120, 20), &cfg);
+    let row = &rendered[0][2];
+    assert!(rendered[0][1].to_string().starts_with("Codex v"));
+    assert_eq!(
+        row.to_string(),
+        "Worktrees: repo (main) │ ⎇ 界面 (feature/ui)"
+    );
+    assert!(rendered[0][3].to_string().starts_with("Context"));
+    let color = |value: &str| {
+        row.spans
+            .iter()
+            .find(|s| s.content == value)
+            .unwrap()
+            .style
+            .fg
+    };
+    assert_eq!(color("repo"), Some(Color::Rgb(0x56, 0x69, 0x80)));
+    assert_eq!(color(" (feature/ui)"), Some(Color::Rgb(0xb8, 0xb7, 0xee)));
+
+    s.metrics.git.as_mut().unwrap().more_worktrees = 2;
+    let small = lines(&s, (40, 20), &cfg);
+    assert!(
+        small
+            .iter()
+            .any(|s| s == "Worktrees: ⎇ 界面 (feature/ui) │ +3 more"),
+        "{small:?}"
+    );
+    let first = &pages(&s, (120, 3), &cfg)[0];
+    assert!(
+        first
+            .iter()
+            .any(|line| line.to_string().contains("Context"))
+    );
+    assert!(first.iter().any(|line| line.to_string().contains("Usage")));
+    for width in 12..=60 {
+        let rows = lines(&s, (width, 80), &cfg);
+        assert!(rows.iter().all(|r| r.width() <= width as usize), "{width}");
+        assert_eq!(
+            rows.iter().filter(|r| r.contains('⎇')).count(),
+            1,
+            "{width}"
+        );
+    }
+    cfg.git_status.enabled = false;
+    assert!(!lines(&s, (120, 20), &cfg).join("\n").contains("Worktrees:"));
 }
 
 #[test]

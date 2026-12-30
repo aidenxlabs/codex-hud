@@ -158,6 +158,29 @@ pub struct Git {
     pub files: Vec<FileChange>,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more_files: u64,
+    /// At most five checkouts, including the active one when identified.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worktrees: Vec<Worktree>,
+    /// Number of additional checkouts omitted from the snapshot.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more_worktrees: u64,
+}
+
+/// Display labels for one Git checkout. Paths and lock messages stay local.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worktree {
+    /// Last component of the checkout directory.
+    pub name: String,
+    /// Branch or abbreviated detached HEAD, omitted when redundant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Whether Git identified this checkout as the session's working tree.
+    pub current: bool,
+}
+
+impl Worktree {
+    pub(crate) const LIMIT: usize = 5;
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -286,22 +309,26 @@ impl Metrics {
                     .into_iter()
                     .flatten()
                     .all(|n| n.as_f64().is_some_and(|f| f >= 0.0))
-        }) && self
-            .git
-            .as_ref()
-            .is_none_or(|g| safe(&g.branch) && g.files.iter().all(|f| safe_field(&f.name)))
-            && self.history.as_ref().is_none_or(|h| {
-                [&h.goal_status, &h.cli_version, &h.approval, &h.sandbox]
-                    .into_iter()
-                    .all(safe)
-                    && h.skill_names
-                        .iter()
-                        .chain(&h.mcp_names)
-                        .all(|s| safe_field(s))
-                    && h.tool_results
-                        .iter()
-                        .all(|r| safe_field(&r.tool) && safe_field(&r.status))
-            })
+        }) && self.git.as_ref().is_none_or(|g| {
+            safe(&g.branch)
+                && g.files.iter().all(|f| safe_field(&f.name))
+                && g.worktrees.len() <= Worktree::LIMIT
+                && g.worktrees.iter().filter(|w| w.current).count() <= 1
+                && g.worktrees
+                    .iter()
+                    .all(|w| safe_field(&w.name) && safe(&w.branch))
+        }) && self.history.as_ref().is_none_or(|h| {
+            [&h.goal_status, &h.cli_version, &h.approval, &h.sandbox]
+                .into_iter()
+                .all(safe)
+                && h.skill_names
+                    .iter()
+                    .chain(&h.mcp_names)
+                    .all(|s| safe_field(s))
+                && h.tool_results
+                    .iter()
+                    .all(|r| safe_field(&r.tool) && safe_field(&r.status))
+        })
     }
 }
 

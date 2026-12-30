@@ -1,7 +1,7 @@
 //! Typed HUD metrics. Only explicitly selected display values cross the socket.
 use crate::{
     codex::Status,
-    wire::{FileChange, Git, History, Key, Metrics, Session, Snapshot, ToolResult},
+    wire::{FileChange, Git, History, Key, Metrics, Session, Snapshot, ToolResult, Worktree},
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OpenFlags};
@@ -93,13 +93,49 @@ pub struct Display {
     pub context_value: String,
     pub hour_cycle: String,
 }
+
+/// Worktree display policy, including the original boolean settings in frozen sessions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(try_from = "Value", into = "Value")]
+pub enum WorktreeMode {
+    /// Omit worktree labels.
+    Off,
+    /// Show the workspace label supplied by Codex after the branch.
+    Inline,
+    /// List checkouts on a separate row when the repository has multiple worktrees.
+    Line,
+}
+
+impl TryFrom<Value> for WorktreeMode {
+    type Error = &'static str;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::Bool(false) => Ok(Self::Off),
+            Value::Bool(true) => Ok(Self::Inline),
+            Value::String(s) if s == "line" => Ok(Self::Line),
+            _ => Err("expected false, true or \"line\""),
+        }
+    }
+}
+
+impl From<WorktreeMode> for Value {
+    fn from(mode: WorktreeMode) -> Self {
+        match mode {
+            WorktreeMode::Off => false.into(),
+            WorktreeMode::Inline => true.into(),
+            WorktreeMode::Line => "line".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, Deserialize)]
 pub struct GitStatus {
     pub enabled: bool,
     pub show_dirty: bool,
     pub show_ahead_behind: bool,
     pub show_file_stats: bool,
-    pub show_worktree: bool,
+    pub show_worktree: WorktreeMode,
     pub protected_branches: Vec<String>,
     pub push_warning_threshold: u64,
     pub push_critical_threshold: u64,
@@ -319,7 +355,9 @@ impl Settings {
                 show_dirty: g["showDirty"].as_bool().unwrap_or(true),
                 show_ahead_behind: g["showAheadBehind"].as_bool().unwrap_or(true),
                 show_file_stats: g["showFileStats"].as_bool().unwrap_or(true),
-                show_worktree: g["showWorktree"].as_bool().unwrap_or(false),
+                show_worktree: g.get("showWorktree").map_or(WorktreeMode::Line, |v| {
+                    WorktreeMode::deserialize(v).unwrap_or(WorktreeMode::Off)
+                }),
                 protected_branches,
                 push_warning_threshold: threshold("pushWarningThreshold"),
                 push_critical_threshold: threshold("pushCriticalThreshold"),
@@ -498,7 +536,9 @@ impl Metrics {
             if d.show_session_name {
                 session.name = t.name.as_deref().and_then(label);
             }
-            if settings.git_status.enabled && settings.git_status.show_worktree {
+            if settings.git_status.enabled
+                && settings.git_status.show_worktree == WorktreeMode::Inline
+            {
                 session.worktree = t
                     .workspace
                     .as_ref()
@@ -777,6 +817,7 @@ impl Collector {
                 task: Task::Git {
                     path: self.git.clone(),
                     stats: self.settings.git_status.show_file_stats,
+                    worktrees: self.settings.git_status.show_worktree == WorktreeMode::Line,
                 },
             });
         }
@@ -855,6 +896,7 @@ enum Task {
     Git {
         path: PathBuf,
         stats: bool,
+        worktrees: bool,
     },
     History {
         home: PathBuf,
@@ -892,9 +934,13 @@ impl Job {
             until: Instant::now() + Duration::from_millis(500),
         };
         let value = match self.task {
-            Task::Git { path, stats } => {
-                Data::Git(git_status(&path, &self.scope.cwd, &budget, stats).map(Box::new))
-            }
+            Task::Git {
+                path,
+                stats,
+                worktrees,
+            } => Data::Git(
+                git_status(&path, &self.scope.cwd, &budget, stats, worktrees).map(Box::new),
+            ),
             Task::History { home, activity } => Data::History(Box::new(history(
                 &home,
                 &self.scope.thread,
@@ -957,7 +1003,13 @@ fn git_output(git: &Path, cwd: &Path, budget: &Budget, args: &[&str]) -> Option<
     None
 }
 
-fn git_status(git: &Path, cwd: &Path, budget: &Budget, stats: bool) -> Option<Git> {
+fn git_status(
+    git: &Path,
+    cwd: &Path,
+    budget: &Budget,
+    stats: bool,
+    worktrees: bool,
+) -> Option<Git> {
     let data = git_output(
         git,
         cwd,
@@ -1009,7 +1061,112 @@ fn git_status(git: &Path, cwd: &Path, budget: &Budget, stats: bool) -> Option<Gi
             g.more_files = more;
         }
     }
+    // Spend only the remaining Git budget. A failed probe leaves status and diff intact.
+    if worktrees && let Some((entries, more)) = worktree_list(git, cwd, budget) {
+        g.worktrees = entries;
+        g.more_worktrees = more;
+    }
     Some(g)
+}
+
+fn worktree_list(git: &Path, cwd: &Path, budget: &Budget) -> Option<(Vec<Worktree>, u64)> {
+    let list = git_output(git, cwd, budget, &["worktree", "list", "--porcelain", "-z"])?;
+    // A single checkout has no row and needs no second subprocess.
+    list.split(|&b| b == 0)
+        .filter(|f| f.starts_with(b"worktree "))
+        .nth(1)?;
+    let here = git_output(
+        git,
+        cwd,
+        budget,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+        ],
+    )?;
+    parse_worktrees(&list, &here)
+}
+
+fn parse_worktrees(list: &[u8], here: &[u8]) -> Option<(Vec<Worktree>, u64)> {
+    let mut paths = here.strip_suffix(b"\n")?.split(|&b| b == b'\n');
+    let (root, dir, common) = (paths.next()?, paths.next()?, paths.next()?);
+    if paths.next().is_some() || [root, dir, common].iter().any(|p| !p.starts_with(b"/")) {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(Worktree::LIMIT);
+    let mut more = 0;
+    let mut fields = list.strip_suffix(b"\0")?.split(|&b| b == 0);
+    let mut first = true;
+    let mut marked = false;
+    while let Some(header) = fields.next() {
+        let path = header.strip_prefix(b"worktree ")?;
+        // Git lists the main checkout first, sometimes by its separate git directory.
+        // For linked checkouts compare full paths before sanitizing or shortening.
+        let current = !marked
+            && if first {
+                dir == common
+            } else {
+                dir != common && path == root
+            };
+        first = false;
+        let (mut branch, mut head) = (None, None);
+        let mut skip = false;
+        loop {
+            let field = fields.next()?;
+            if field.is_empty() {
+                break;
+            }
+            if matches!(field, b"bare" | b"prunable") || field.starts_with(b"prunable ") {
+                skip = true;
+            } else if let Some(name) = field.strip_prefix(b"branch refs/heads/") {
+                branch = Some(name);
+            } else if let Some(oid) = field.strip_prefix(b"HEAD ") {
+                head = oid
+                    .get(..7)
+                    .filter(|_| oid.iter().all(u8::is_ascii_hexdigit));
+            }
+        }
+        if skip {
+            continue;
+        }
+        let path = if current { root } else { path };
+        let name = path.rsplit(|&b| b == b'/').next()?;
+        let Some(name) = worktree_label(name) else {
+            continue;
+        };
+        if entries.len() == Worktree::LIMIT {
+            more += 1;
+            if !current {
+                continue;
+            }
+            entries.pop();
+        }
+        let branch = branch
+            .or(head)
+            .and_then(worktree_label)
+            .filter(|b| b != &name);
+        marked |= current;
+        entries.push(Worktree {
+            name,
+            branch,
+            current,
+        });
+    }
+    (entries.len() > 1).then_some((entries, more))
+}
+
+fn worktree_label(bytes: &[u8]) -> Option<String> {
+    let mut name = label(&String::from_utf8_lossy(bytes))?;
+    if let Some((at, last)) = name.grapheme_indices(true).nth(23)
+        && at + last.len() < name.len()
+    {
+        name.truncate(at);
+        name.push('…');
+    }
+    Some(name)
 }
 
 fn parse_numstat(data: &[u8]) -> Option<(u64, u64, Vec<FileChange>, u64)> {
@@ -1489,6 +1646,33 @@ fn record_cost(
 #[cfg(test)]
 mod detail_tests {
     use super::*;
+
+    #[test]
+    fn worktrees_reserve_a_slot_for_the_active_checkout_and_ignore_metadata() {
+        let mut list = b"worktree /private/bare\0bare\0\0worktree /gone\0prunable old\0\0".to_vec();
+        for i in 0..7 {
+            list.extend_from_slice(
+                format!("worktree /private/w{i}\0branch refs/heads/w{i}\0\0").as_bytes(),
+            );
+        }
+        list.extend_from_slice(
+            b"worktree /private/last\x1b[31m\0branch refs/heads/feat/ui\0locked secret\0\0",
+        );
+        let (items, more) =
+            parse_worktrees(&list, b"/private/last\x1b[31m\n/git/worktrees/end\n/git\n").unwrap();
+        assert_eq!(
+            items.iter().map(|w| w.name.as_str()).collect::<Vec<_>>(),
+            ["w0", "w1", "w2", "w3", "last"]
+        );
+        assert!(items[0].branch.is_none());
+        assert_eq!(items[4].branch.as_deref(), Some("feat/ui"));
+        assert!(items[4].current);
+        assert_eq!(more, 3);
+        let wire = serde_json::to_string(&items).unwrap();
+        assert!(!wire.contains("secret") && !wire.contains("private"));
+        assert!(parse_worktrees(&list, b"ambiguous\n").is_none());
+    }
+
     #[test]
     fn config_counts_ignore_disabled_servers_and_hook_commands() {
         let dir = tempfile::tempdir().unwrap();
